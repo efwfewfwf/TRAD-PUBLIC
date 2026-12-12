@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-Hant" data-theme="dark" data-updown="intl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="./src/assets/candles.svg" />
+    <title>TRAD PUBLIC · 多市場量化回測</title>
+    <script>
+      (function () {
+        try {
+          var savedTheme = localStorage.getItem('qs-theme') || 'dark';
+          var resolved =
+            savedTheme === 'system'
+              ? window.matchMedia('(prefers-color-scheme: light)').matches
+                ? 'light'
+                : 'dark'
+              : savedTheme;
+          document.documentElement.setAttribute('data-theme', resolved === 'light' ? 'light' : 'dark');
+          var updown = localStorage.getItem('qs-updown') || 'intl';
+          document.documentElement.setAttribute('data-updown', updown);
+        } catch (e) {
+          document.documentElement.setAttribute('data-theme', 'dark');
+          document.documentElement.setAttribute('data-updown', 'intl');
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

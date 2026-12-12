@@ -1,0 +1,90 @@
+import { useState } from 'react';
+import { ListOrdered, X } from 'lucide-react';
+import { number, pct, tone, currency, market, defaults, type Report, type Settings } from './studio';
+
+export function Parameters({asset,settings,apply,close}:{
+  asset:string;settings:Settings;apply:(value:Settings)=>void;close:()=>void;
+}) {
+  const [draft,setDraft]=useState(settings);
+  const fields=[
+    ['capital','起始本金（'+currency(asset)+'）',100,10000000,1],
+    ['cap','倉位上限（%）',1,95,1],
+    ['volatility','目標年化波動（%）',5,25,1],
+    ['stop','ATR 停損倍數',1,5,0.1],
+    ['take_profit','ATR 停利倍數',1,15,0.1],
+    ['cooldown','出場冷卻（根）',1,60,1],
+    ['fee_bps','單邊手續費（bps）',10,100,1],
+    ['slip_bps','基本滑點（bps）',5,100,1],
+  ] as const;
+  return <form className="block-panel settings" onSubmit={e=>{ e.preventDefault();apply(draft); }}>
+    <div className="row justify-between mb-3"><h3>回測參數</h3>
+      <button type="button" aria-label="關閉設定" onClick={close}><X size={18}/></button></div>
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      {fields.map(([key,label,min,max,step])=>{
+        if (key==='fee_bps' && !['加密貨幣','永續合約'].includes(market(asset))) return null;
+        const value=draft[key];
+        return <div key={key} className="row justify-between">
+          <span className="row">{key==='take_profit' && <input aria-label="啟用停利" type="checkbox" checked={value!==null}
+            onChange={e=>setDraft({...draft,take_profit:e.target.checked?4:null})}/>}
+          <label htmlFor={key}>{label}</label></span>
+          <input type="number" id={key} required min={min} max={max} step={step} disabled={value===null} placeholder="關閉"
+            value={value!==null && Number.isFinite(value)?value:''}
+            onChange={e=>setDraft({...draft,[key]:e.target.valueAsNumber})}/>
+        </div>
+      })}
+    </div>
+    <div className="row justify-between mt-3"><p>1 bps = 0.01%。{market(asset)==='台股'?'零股，手續費 0.1425% 打六折，最低 20 元。賣出稅依股票或 ETF 計算。':
+      market(asset)==='美股'?'整股，每股 0.005 美元，最低 1 美元，另計賣出費用。':'手續費最低 10 bps，滑點另計成交量衝擊。'}</p>
+      <div className="row"><button type="button" className="control" onClick={()=>setDraft(defaults)}>恢復預設</button>
+        <button className="control primary">套用並回測</button></div></div>
+  </form>;
+}
+
+export function Summary({r,settings}:{r:Report;settings:Settings}){
+  return <aside className="block-panel stats">
+    <h3>策略回測績效</h3>
+    {r.perp&&<p>永續合約 · 1× 做多 · 含歷史資金費<br/>以 K 棒估算結算時持倉</p>}
+    <div className="grid grid-cols-2 gap-2 my-3">
+      <div>扣費淨報酬 (Net)<b className={tone(r.net)}>{pct(r.net)}</b>毛報酬 {pct(r.gross)}</div>
+      <div>買入持有 (B&amp;H)<b className={tone(r.benchmark)}>{pct(r.benchmark)}</b>年化複利 {pct(r.cagr)}</div>
+      <div>Sharpe / Sortino<b>{number(r.sharpe)} / {number(r.sortino)}</b></div>
+      <div>最大回撤 MDD<b className="text-down">{pct(-Math.abs(r.drawdown))}</b></div>
+    </div>
+    <details><summary className="row justify-between font-semibold">樣本外門檻
+      <span className={r.gate==='PASS'?'text-accent':'text-warn'}>{r.gate==='PASS'?'通過':r.gate==='FAIL'?'未通過':'樣本不足'} ▾</span>
+    </summary>{r.reasons.map(x=><p key={x}>{x}</p>)}<p>各次回測獨立評估，反覆調參可能高估績效。</p></details>
+    {[
+      ['優勢／成本比',number(r.edge)+'×'],['多單／空單',r.long+' / '+r.short],
+      ['勝率／盈虧比',r.long?number(r.win*100)+'% / '+number(r.payoff):'—'],
+      ['獲利因子',number(r.profit_factor)],['期末淨值（'+r.currency+'）',number(r.ending_equity)],
+    ].map(([label,value])=><div key={label} className="row justify-between border-t border-subtle py-2.5">{label}<strong>{value}</strong></div>)}
+    <div className="border-t border-subtle pt-3 mt-1 space-y-2">
+      <h3>回測設定</h3>
+      <div className="row justify-between">初始本金<strong>{number(settings.capital,0)} {r.currency}</strong></div>
+      <div className="row justify-between">倉位上限／波動目標<strong>{settings.cap}% / {settings.volatility}%</strong></div>
+      <div className="row justify-between">停損／停利（ATR）<strong>{settings.stop}× / {settings.take_profit ? settings.take_profit+'×':'關閉'}</strong></div>
+      <div className="row justify-between">基本滑點／冷卻<strong>{settings.slip_bps} bps / {settings.cooldown} 根</strong></div>
+    </div>
+  </aside>
+}
+
+const day=(ts:number)=>new Date(ts).toISOString().slice(0,16).replace('T',' ');
+const reasons:Record<string,string>={SIGNAL_EXIT:'訊號出場',STOP_LOSS:'停損',TAKE_PROFIT:'停利',KILL_SWITCH:'熔斷'};
+export function Trades({r,focus}:{r:Report;focus:(entry:number)=>void}){
+  return <section className="block-panel min-w-0">
+    <h3><ListOrdered size={16}/>逐筆交易明細（{r.trades.length}）</h3>
+    {r.trades.length===0?<p className="py-4">此區間沒有已平倉交易。</p>:
+    <div className="overflow-auto max-h-80 mt-3">
+      <table className="w-full whitespace-nowrap text-xs tabular">
+        <thead><tr>{['編號','方向','進場 → 出場 (UTC)','進場價 → 出場價','數量','淨損益（'+r.currency+'／本金比）','交易成本',...(r.perp?['資金費損益']:[]),'MAE / MFE','R 倍數','出場日淨值','市場狀態／出場原因'].map(h=><th key={h}>{h}</th>)}</tr></thead>
+        <tbody>{r.trades.map(t=><tr key={t.id}>
+          <td><button className="text-accent font-semibold hover:underline" onClick={()=>focus(t.entry)}>{t.id}</button></td>
+          <td className="text-up">做多</td><td>{day(t.entry)} → {day(t.exit)}<br/>{t.held} 根</td>
+          <td>{number(t.buy,r.precision)} → {number(t.sell,r.precision)}</td><td>{Number(t.qty).toLocaleString('en-US',{maximumFractionDigits:8})}</td>
+          <td className={tone(+t.net)}>{number(t.net)}<br/>{pct(t.return_on_capital)}</td>
+          <td>{number(t.cost)}</td>{r.perp&&<td>{number(t.funding,4)}</td>}<td>{pct(+t.mae)} / {pct(+t.mfe)}</td><td>{number(t.r)}R</td><td>{number(t.equity)}</td>
+          <td>{t.regime}<br/>{reasons[t.reason]??t.reason}</td></tr>)}</tbody>
+      </table>
+    </div>}
+  </section>;
+}
