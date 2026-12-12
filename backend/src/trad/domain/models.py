@@ -322,3 +322,5 @@ class RoundTripTrade:
     entry_regime: RegimeState
     exit_reason: ExitReason
     is_manual: bool = False
+    entry_leverage: Decimal = Decimal("1")
+    initial_margin: Decimal = Decimal("0")

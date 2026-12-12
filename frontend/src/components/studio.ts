@@ -27,13 +27,14 @@ export const number = (n: number | string, digits = 2) =>
 export const pct = (n: number) => (n > 0 ? '+' : '') + (n * 100).toFixed(2) + '%';
 export const tone = (n: number) => n > 0 ? 'text-up' : n < 0 ? 'text-down' : 'text-primary';
 export const defaults = { years: 3, volatility: 20, stop: 2.5, take_profit: null as number | null,
-  capital: 100000, cap: 95, fee_bps: 10, slip_bps: 5, cooldown: 1 };
+  capital: 100000, cap: 95, leverage: 1, fee_bps: 10, slip_bps: 5, cooldown: 1 };
 export type Settings = typeof defaults;
 interface Trade {
   id: string; return_on_capital:number; entry: number; exit: number; buy: string; sell: string; qty: string; net: string;
-  funding:string; cost: string; mae: string; mfe: string; r: string; equity: string; reason: string; held: number; regime: string;
+  leverage:number; margin:string; funding:string; cost: string; mae: string; mfe: string; r: string; equity: string; reason: string; held: number; regime: string;
 }
 export interface Report {
+  notices:string[]; warmup:number; leverage:number; liquidations:number; avg_exposure:number;
   offline:boolean;perp:boolean;bars: Candle[]; precision:number; trades: Trade[]; currency: string; symbol: string; ending_equity: string;
   gross: number; net: number; win: number; drawdown: number; long: number; short: number; edge: number;
   gate: 'PASS' | 'WARN_LOW_SAMPLE' | 'FAIL'; reasons: string[]; benchmark: number; sharpe: number;

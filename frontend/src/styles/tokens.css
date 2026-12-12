@@ -265,7 +265,23 @@ input[type="checkbox"] { accent-color: var(--accent-main); }
 .live-quote {font-size:12px}
 .live-quote b {color:var(--accent-main)}
 @media (max-width:720px){
- .picker .choices {left:auto;right:0;width:min(335px,88vw)}
- .studio-header .picker {flex:1}
+ .studio-header select[aria-label="市場"] {width:88px}
+ .picker .choices {left:-96px;width:min(360px,calc(100vw - 16px))}
+ .studio-header .picker {flex:1 0 126px}
+ .studio-header .picker>button {max-width:100%; overflow:hidden}
+ .studio-header .picker>button svg {flex-shrink:0}
  .live-quote {width:100%}
+}
+.backtest-window { margin-top:8px; column-gap:14px; }
+.backtest-window .dates { border-left:1px solid var(--border-subtle); padding-left:14px; }
+.backtest-window .dates input { min-width:0; }
+.leverage select { font-weight:600; }
+@media (max-width:825px) {
+  .backtest-window { gap:8px; }
+  .backtest-window>.row:last-child {gap:4px}
+  .backtest-window>.row:last-child button {padding-inline:6px; gap:2px}
+  .backtest-window .dates { border:0; padding:0; width:100%; gap:4px; }
+  .backtest-window .dates input[type=date] { flex:1; padding-inline:4px; font-size:12px; }
+  .backtest-window .dates span:first-child { font-size:11px; }
+  .studio-header [data-testid=actual-range] { margin-left:0; font-size:12px; }
 }

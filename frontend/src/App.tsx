@@ -5,6 +5,7 @@ import { KittenDance } from './components/KittenDance';
 import { SpotChart, dateOf, initialView } from './components/SpotChart';
 import { currency, defaults, market, frames, cryptoAsset, number, pct, request, symbol, tone,
   type Catalog, type Program, type Report, type Settings } from './components/studio';
+import { BacktestWindow, type WindowSettings } from './components/BacktestWindow';
 import { Parameters, Summary, Trades } from './components/Review';
 import { MarketPicker, Price, useQuote } from './components/MarketPicker';
 import { Composer } from './components/Composer';
@@ -16,16 +17,17 @@ function readLibrary():Program[]{
     return Array.isArray(items)?items.filter(p=>p?.title&&p.entry?.rules&&p.exit?.rules&&Array.isArray(p.studies)):[];
   }catch{return []}
 }
-interface Session { tf:string; count:number|null; asset:string; index:number; program:Program; settings:Settings; csv:string|null }
+interface Session extends WindowSettings { asset:string; index:number; program:Program; settings:Settings; csv:string|null }
 function Workspace({catalog:base}:{catalog:Catalog}){
   const [mine,setMine]=useState(readLibrary);
   const catalog={...base,programs:[...base.programs,...mine]};
-  const [amount,setAmount]=useState('');
   const [revision,setRevision]=useState(0);
   const {themeMode,cycleThemeMode,palette,upDownMode,setUpDownMode}=useThemeSettings();
   const Theme=themeMode==='dark'?Moon:themeMode==='light'?Sun:Monitor;
-  const [session,setSession]=useState<Session>({tf:'1d',count:null,asset:'BTC',index:0,program:catalog.programs[0],settings:defaults,csv:null});
-  const {asset,index,program,settings,csv,tf,count}=session;
+  const [session,setSession]=useState<Session>({tf:'1d',count:null,dates:null,asset:'BTC',index:0,program:catalog.programs[0],settings:defaults,csv:null});
+  const {asset,index,program,settings,csv,tf,count,dates}=session;
+  const contract = 'PERP:'+symbol(asset);
+  const perp = asset.startsWith('PERP:');
   const [panel,setPanel]=useState(false);
   const [editing,setEditing]=useState(false);
   const [draft,setDraft]=useState(program);
@@ -43,20 +45,21 @@ function Workspace({catalog:base}:{catalog:Catalog}){
 
   const quote=useQuote(asset,tf,!csv&&!cursor&&!editing);
   const current=quote.data?.bar;
-  const live=current&&!current.is_final&&last&&current.ts_event>last.ts_event&&!report?.offline?current:undefined;
+  const live=!dates&&current&&!current.is_final&&last&&current.ts_event>last.ts_event&&!report?.offline?current:undefined;
   const shown=live??last;
   const reference=live?last:prev;
   const latest=quote.data?.previous;
   const closed=current?.is_final?current.ts_event:latest;
   useEffect(()=>{
     if(!closed||!last||cursor||editing||report?.offline||closed<=last.ts_event||closed-last.ts_event>14*86400000)return;
+    if(dates && closed >= Date.parse(dates.end_date)+86400000)return;
     const timer=setTimeout(()=>setRevision(r=>r+1),3000);
     return ()=>clearTimeout(timer);
-  },[closed,last?.ts_event,cursor,editing,report?.offline]);
+  },[dates,closed,last?.ts_event,cursor,editing,report?.offline]);
   useEffect(()=>{
     const controller=new AbortController();
     const id=setTimeout(()=>{
-      request<Report>('backtest',{...session.settings,online:true,timeframe:session.tf,count:session.count,asset:session.asset,program:session.program,csv:session.csv},controller.signal)
+      request<Report>('backtest',{...session.settings,...session.dates,online:true,timeframe:session.tf,count:session.count,asset:session.asset,program:session.program,csv:session.csv},controller.signal)
       .then(result=>{if(!controller.signal.aborted){setError("");setReport(result)}})
       .catch(err=>{if(!controller.signal.aborted)setError(String(err))});
     },0);
@@ -75,12 +78,15 @@ function Workspace({catalog:base}:{catalog:Catalog}){
     setSession({...session,...patch});
   }
   function changeAsset(next:string){
+    const nextMarket=market(next);
+    const patch={
+      asset:next,csv:null,tf:tf==='4h'&&!cryptoAsset(next)?'1h':tf,
+      settings:{...settings,leverage:nextMarket==='永續合約'?settings.leverage:1,
+        capital:market(asset)===nextMarket?settings.capital:nextMarket==='台股'?1000000:100000}
+    };
     if(editing){
-      setSession({...session,asset:next,csv:null,tf:tf==='4h'&&!cryptoAsset(next)?'1h':tf,
-        settings:{...settings,capital:market(asset)===market(next)?settings.capital:market(next)==='台股'?1000000:100000}});
-      setDraftCsv(null);setReport(null);setError('');return;
-    }
-    run({asset:next,csv:null,tf:tf==='4h'&&!cryptoAsset(next)?'1h':tf,settings:{...settings,capital:market(asset)===market(next)?settings.capital:market(next)==='台股'?1000000:100000}});
+      setSession({...session,...patch});setReport(null);setError('');
+    } else run(patch);
     setDraftCsv(null);
   }
   function edit(){
@@ -114,8 +120,15 @@ function Workspace({catalog:base}:{catalog:Catalog}){
       <div className="row justify-between">
         <div className="row">
           <h1 className="flex items-center gap-2 text-base font-bold"><CandlestickChart size={21} className="text-accent"/>TRAD PUBLIC
-            <span className="rounded bg-accent-soft text-accent px-2 py-1 text-xs">v2.2</span></h1>
+            <span className="rounded bg-accent-soft text-accent px-2 py-1 text-xs">v2.3</span></h1>
           <MarketPicker asset={asset} assets={catalog.assets} choose={changeAsset}/>
+          {!editing && (perp ? <label className="row leverage">逐倉槓桿上限
+            <select aria-label="逐倉槓桿上限" value={settings.leverage}
+              onChange={e=>run({settings:{...settings,leverage:Number(e.target.value)}})}>
+              {Array.from({length:20},(_,i)=><option key={i} value={i+1}>{i+1}×</option>)}
+            </select>
+          </label> : !csv&&market(asset)==='加密貨幣'&&catalog.assets[contract]&&
+            <button className="control" onClick={()=>changeAsset(contract)}>切換永續槓桿</button>)}
           {!csv&&!cursor&&!editing&&<Price quote={quote} asset={asset} precision={report?.precision}/>}
         </div>
         <div className="row">
@@ -133,23 +146,15 @@ function Workspace({catalog:base}:{catalog:Catalog}){
           {catalog.programs.map((p,i)=><option key={i} value={i}>【只做多】 {p.title}{i===index && edited?'（已調整）':''}</option>)}
         </select>
         <button className="control" onClick={()=>create(false)}>＋ 新增策略</button>
-        <div className="row" aria-label="回測區間">
-          <select aria-label="K 線週期" disabled={!!csv} value={tf} onChange={e=>{const n=+amount>=20&&+amount<=3000&&Number.isInteger(+amount)?+amount:500;setAmount(String(n));run({tf:e.target.value,count:n})}}>
-            {Object.entries(frames).filter(([k])=>k!=='4h'||cryptoAsset(asset)).map(([k,v])=><option key={k} value={k}>{v}</option>)}
-          </select>
-          <form className="row" onSubmit={e=>{e.preventDefault();run({count:Number(amount)})}}>
-            <input required aria-label="回測 K 棒根數" placeholder="根數" type="number" min="20" max="3000" step="1" value={amount}
-              style={{width:'5rem'}} onChange={e=>setAmount(e.target.value)}/>
-            <button className="control" aria-pressed={count===Number(amount)}>套用根數</button>
-          </form>
-          {tf==='1d'&&<>
-          {[1,3,5].map(years=><button className="control" key={years} aria-pressed={!count&&years===settings.years}
-            onClick={()=>{setAmount("");run({count:null,settings:{...settings,years}})}}>{years} 年</button>)}</>}
-        </div>
         <button className="control" aria-expanded={panel} onClick={()=>setPanel(!panel)}><Settings2 size={15}/>回測參數</button>
-        <button className="control primary" onClick={()=>{if(+amount>=20&&+amount<=3000&&Number.isInteger(+amount))run({count:+amount});else run({})}}><Play size={13}/>執行回測</button>
-        <span className="ml-auto text-secondary">{csv?'CSV 匯入':report?.offline?'離線快照':cryptoAsset(asset)?'Binance '+(asset.startsWith('PERP:')?'永續':'現貨'):'Yahoo Finance'} · {frames[tf]} {report&&<b className={count&&report.bars.length<count?'text-warn':''}>{report.bars.length} 根{count&&report.bars.length<count?'（不足 '+count+' 根）':''}</b>}</span>
+        <span className="ml-auto text-secondary" data-testid="actual-range">
+          {csv?'CSV 匯入':report?.offline?'離線快照':cryptoAsset(asset)?'Binance '+(perp?'永續':'現貨'):'Yahoo Finance'}
+          {report && !cursor && <> · {dateOf(report.bars[0],tf)} 至 {dateOf(report.bars.at(-1)!,tf)} UTC · {frames[tf]} <b className={count&&report.bars.length<count?'text-warn':''}>{report.bars.length} 根{count&&report.bars.length<count?'（不足 '+count+' 根）':''}</b></>}
+        </span>
       </div>}
+      {!editing && <BacktestWindow key={[tf,count,dates?.start_date,dates?.end_date,settings.years].join('/')}
+        asset={asset} csv={!!csv} tf={tf} count={count} dates={dates} years={settings.years}
+        apply={(range,years)=>run({...range,settings:{...settings,years}})}/>}
     </header>
     <div className="studio-body">
       <nav className="rail" aria-label="工作區">
@@ -168,8 +173,9 @@ function Workspace({catalog:base}:{catalog:Catalog}){
           {panel && <Parameters asset={asset} settings={settings} apply={value=>run({settings:value})} close={()=>setPanel(false)}/>}
           {error ? <div role="alert" className="block-panel text-warn row">{error}
             <button className="control" onClick={edit}>調整策略</button>
-            <button className="control" onClick={()=>run({csv:null,program:catalog.programs[index],settings:defaults,tf:"1d",count:null})}>恢復預設</button>
+            <button className="control" onClick={()=>run({csv:null,program:catalog.programs[index],settings:defaults,tf:"1d",count:null,dates:null})}>恢復預設</button>
           </div>: report && bars && last && shown && reference ? <>
+            {report.notices.map(note=><p key={note} className="text-warn" role="status">{note}</p>)}
             <div className={'review '+(cursor?'replaying':'')}>
               <div className="min-w-0 flex flex-col gap-3">
                 <section className="block-panel row quote">
@@ -194,7 +200,7 @@ function Workspace({catalog:base}:{catalog:Catalog}){
             </div>
             {!cursor && <Trades r={report} focus={entry=>setFocus({entry})}/>}
             <footer className="row justify-between text-secondary">
-              <span>{csv?'CSV':market(asset)}　{dateOf(bars[0],tf)} 至 {dateOf(last,tf)} · 起始 {number(settings.capital,0)} {currency(asset)} · 倉位上限 {settings.cap}% · 已計交易成本</span>
+              <span>{csv?'CSV':market(asset)}　{dateOf(bars[0],tf)} 至 {dateOf(last,tf)} · 起始 {number(settings.capital,0)} {currency(asset)} · {perp?'保證金':'倉位'}上限 {settings.cap}% · 另取 {report.warmup} 根暖機 · 已計交易成本</span>
               <a href="https://www.tradingview.com/">Lightweight Charts™ © 2026 TradingView, Inc.</a>
             </footer>
           </>:<div className="block-panel text-secondary" role="status">正在回測 {symbol(asset)} · {program.title}…</div>}

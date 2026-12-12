@@ -3,6 +3,7 @@
 import math
 from collections import defaultdict
 from dataclasses import replace
+from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 
@@ -18,8 +19,8 @@ from trad.data import feeds
 from trad.data.adjuster import build_causal_adjusted_frame
 from trad.data.quotes import ASSETS, instrument, snapshot, uploaded_csv
 from trad.domain.models import Bar, CostProfile
-from trad.domain.types import D, MarketType
-from trad.engine.backtester import run_backtest
+from trad.domain.types import D, MarketType, timeframe_to_ms
+from trad.engine.backtester import exposure_summary, run_backtest
 from trad.indicators.expression import certify
 from trad.strategy.dsl import (
     ConditionLeaf,
@@ -62,6 +63,9 @@ class Settings(BaseModel):
     online: bool = False
     timeframe: feeds.Interval = "1d"
     count: int | None = Field(default=None, ge=20, le=3000)
+    start_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    end_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    leverage: int = Field(default=1, ge=1, le=20)
     program: Program | None = None
     csv: str | None = Field(default=None, max_length=1000000)
     years: Literal[1, 3, 5] = 3
@@ -78,6 +82,25 @@ class Settings(BaseModel):
     cap: int = Field(default=95, ge=1, le=95)
     fee_bps: int = Field(default=10, ge=10, le=100)
     slip_bps: int = Field(default=5, ge=5, le=100)
+
+    def date_window(self, clock: int) -> tuple[int, int] | None:
+        if self.start_date is None and self.end_date is None:
+            return None
+        if not self.start_date or not self.end_date:
+            raise ValueError("請同時填入回測起日和迄日。")
+        if self.count is not None:
+            raise ValueError("回測區間請擇一使用日期或根數。")
+        epoch = date(1970, 1, 1)
+        try:
+            first = (date.fromisoformat(self.start_date) - epoch).days
+            last = (date.fromisoformat(self.end_date) - epoch).days
+        except ValueError as exc:
+            raise ValueError("請輸入有效的日期。") from exc
+        if first > last:
+            raise ValueError("回測起日不可晚於迄日。")
+        if last > clock // feeds.DAY:
+            raise ValueError("回測迄日不可晚於今天（UTC）。")
+        return first * feeds.DAY, min(clock, (last + 1) * feeds.DAY)
 
     def strategy(self) -> StrategyConfig:
         ma = "trend.value"
@@ -202,10 +225,27 @@ def execute(settings: Settings) -> dict[str, Any]:
     online = settings.online or settings.asset not in ASSETS or tf != "1d"
     inst = feeds.resolve(settings.asset) if online else instrument(settings.asset)
     perp = inst.market == MarketType.CRYPTO_PERP
+    if settings.leverage != 1 and not perp:
+        raise ValueError("只有永續合約可以調整槓桿。")
+    clock = feeds.now()
+    window = settings.date_window(clock)
+    target = settings.count or settings.years * 365
+    crypto = inst.market in (MarketType.CRYPTO_SPOT, MarketType.CRYPTO_PERP)
+    if window:
+        start, clock = window
+        if crypto:
+            target = (clock - start) // timeframe_to_ms(tf)
+            if target > 3000:
+                raise ValueError(f"此區間共有 {target:,} 根，超過 3,000 根。請縮短日期或改用較長週期。")
+        else:
+            # Include one extra bar to detect overflow after removing non-trading days.
+            target = 3001
+            if tf == "1d":
+                target = min(target, (clock - start + feeds.DAY - 1) // feeds.DAY)
     if settings.csv is not None and (perp or tf != "1d"):
         raise ValueError("CSV 只適用股票或現貨日線，永續須使用交易所資金費。")
-    if tf != "1d" and settings.count is None:
-        raise ValueError("盤中週期請指定回測根數")
+    if tf != "1d" and settings.count is None and not window:
+        raise ValueError("盤中週期請指定回測根數或日期")
     cfg = settings.strategy()
     for study in cfg.indicators:
         if study.formula:
@@ -216,9 +256,9 @@ def execute(settings: Settings) -> dict[str, Any]:
     if settings.csv is not None:
         history, dividends = uploaded_csv(settings.csv, inst.symbol)
     elif online:
-        want = (settings.count or settings.years * 365) + cfg.warmup_bars
+        want = target + cfg.warmup_bars
         try:
-            history, dividends = feeds.history(settings.asset, tf, want, feeds.now() // 60000)
+            history, dividends = feeds.history(settings.asset, tf, want, clock // 60000)
         except (ValueError, IndexError, KeyError, TypeError, ArithmeticError) as exc:
             if tf != "1d" or settings.asset not in ASSETS:
                 raise ValueError(
@@ -229,22 +269,47 @@ def execute(settings: Settings) -> dict[str, Any]:
     else:
         history, dividends = snapshot(settings.asset)
         offline = True
-    available = len(history) - cfg.warmup_bars
-    if available < 20:
-        raise ValueError(
-            f"只有 {len(history)} 根已收盤 K 棒，此策略至少需要 {cfg.warmup_bars + 20} 根（含暖機）。"
-        )
-    if settings.count:
-        bars = history[-(settings.count + cfg.warmup_bars) :]
+    notices: list[str] = []
+    if window:
+        history = tuple(b for b in history if b.ts_init <= clock and b.ts_event < clock)
+        first_bar = next((i for i, b in enumerate(history) if b.ts_event >= window[0]), len(history))
+        size = len(history) - first_bar
+        if size > 3000:
+            raise ValueError("此區間超過 3,000 根，請縮短日期或改用較長週期。")
+        if size < 2:
+            raise ValueError("指定日期內不足 2 根已收盤 K 棒。請確認交易日、行情涵蓋範圍或改選較短週期。")
+        if first_bar < cfg.warmup_bars:
+            if len(history) < cfg.warmup_bars + 2:
+                raise ValueError(
+                    f"只有 {len(history)} 根已收盤 K 棒，需另有 {cfg.warmup_bars} 根暖機。"
+                    "請選較晚日期、較短指標週期或補足歷史資料。"
+                )
+            notices.append(f"起日前暖機資料不足，前 {cfg.warmup_bars - first_bar} 根僅用於計算指標。")
+        bars = history[max(0, first_bar - cfg.warmup_bars) :]
+        if bars[-1].ts_init < clock - (feeds.DAY * 4 if not crypto else timeframe_to_ms(tf)):
+            notices.append("資料未涵蓋完整迄日，請確認實際回測範圍。")
     else:
-        cutoff = history[-1].ts_event - settings.years * 365 * 86400000
-        start = next(i for i, b in enumerate(history) if b.ts_event > cutoff)
-        bars = history[max(0, start - cfg.warmup_bars) :]
+        if len(history) < cfg.warmup_bars + 20:
+            raise ValueError(
+                f"只有 {len(history)} 根已收盤 K 棒，此策略至少需要 {cfg.warmup_bars + 20} 根（含暖機）。"
+            )
+        if settings.count:
+            bars = history[-(settings.count + cfg.warmup_bars) :]
+        else:
+            cutoff = history[-1].ts_event - settings.years * 365 * feeds.DAY
+            start = next(i for i, b in enumerate(history) if b.ts_event > cutoff)
+            bars = history[max(0, start - cfg.warmup_bars) :]
     dividends = tuple(a for a in dividends if bars[0].ts_event < a.ex_ts <= bars[-1].ts_event)
     costs = CostProfile.for_market(inst.market, is_etf=inst.is_etf)
-    if inst.market in (MarketType.CRYPTO_SPOT, MarketType.CRYPTO_PERP):
+    if crypto:
         fee = D(settings.fee_bps) / D("10000")
-        costs = replace(costs, maker_fee_rate=fee, taker_fee_rate=fee, max_leverage=D(1))
+        costs = replace(
+            costs,
+            maker_fee_rate=fee,
+            taker_fee_rate=fee,
+            max_leverage=D(settings.leverage),
+            isolated_leverage="MAX",
+        )
     result = run_backtest(
         bars,
         cfg,
@@ -257,7 +322,9 @@ def execute(settings: Settings) -> dict[str, Any]:
     at_close = {b.ts_init: b.ts_event for b in bars}
 
     def event(ts: int, reason: str) -> int:
-        return at_close[ts] if reason in {"STOP_LOSS", "TAKE_PROFIT", "TRAILING_STOP"} else ts
+        if reason in {"STOP_LOSS", "TAKE_PROFIT", "TRAILING_STOP", "LIQUIDATION"}:
+            return at_close[ts]
+        return ts
 
     actions: dict[int, list[str]] = defaultdict(list)
     for fill in result.fills:
@@ -277,6 +344,8 @@ def execute(settings: Settings) -> dict[str, Any]:
                 "buy": str(trade.entry_price),
                 "sell": str(trade.exit_price),
                 "qty": str(trade.qty),
+                "leverage": int(trade.entry_leverage),
+                "margin": str(trade.initial_margin),
                 "net": str(trade.net_pnl),
                 "funding": str(trade.funding_pnl),
                 "cost": str(trade.commission + trade.tax + trade.slippage_cost),
@@ -317,6 +386,11 @@ def execute(settings: Settings) -> dict[str, Any]:
         "trades": trades,
         "offline": offline,
         "perp": perp,
+        "notices": notices,
+        "warmup": cfg.warmup_bars,
+        "leverage": settings.leverage,
+        "liquidations": sum(t.exit_reason.value == "LIQUIDATION" for t in result.trades),
+        "avg_exposure": exposure_summary(result)["avg_exposure"],
         "precision": max(2, inst.price_decimals)
         if online and settings.asset in feeds.DIRECTORY
         else (6 if inst.market == MarketType.CRYPTO_SPOT and min(b.low for b in bars) < D("10") else 2),

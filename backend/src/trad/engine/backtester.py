@@ -57,7 +57,6 @@ from trad.strategy.dsl import (
 )
 from trad.venues.rules import (
     BTC_TIERS,
-    LeverageTier,
     floor_mmr,
     isolated_liquidation_price,
     safe_leverage_for_stop,
@@ -110,6 +109,7 @@ class _ActivePositionTracker:
     highest_seen: Decimal
     lowest_seen: Decimal
     initial_margin: Decimal = Decimal("0")
+    entry_leverage: Decimal = Decimal("1")
     funding_pnl: Decimal = Decimal("0")
     dividend_pnl: Decimal = Decimal("0")
     is_manual: bool = False
@@ -247,15 +247,19 @@ def _compute_desired_entry_qty(
         cands.append(D(f"{rx.atr_stop_mult * adj_atr / adj_close:.10f}"))
     stop = min(max(min(cands) if cands else D("0.05"), D("0.003")), D("0.5"))
     cap = cost_profile.max_leverage
-    tier = LeverageTier(max_notional=None, max_leverage=cap, mmr=cost_profile.maintenance_margin_rate)
+    scale_margin = strategy.position_sizing.method == "VOLATILITY_TARGET" and (
+        cost_profile.isolated_leverage == "MAX" and cost_profile.margin_mode == "ISOLATED"
+    )
+    # The volatility budget sizes margin. Use the largest possible tier before rounding lots.
+    notional = qty * raw_close * (cap if scale_margin else D(1))
     lev = safe_leverage_for_stop(
         stop_distance=stop,
-        tiers=(tier,),
-        notional=qty * raw_close,
+        tiers=floor_mmr(BTC_TIERS, cost_profile.maintenance_margin_rate),
+        notional=notional,
         fee_rate=cost_profile.taker_fee_rate,
         user_cap=cap,
     )
-    return min(qty, nav * lev / raw_close)
+    return min(qty * lev if scale_margin else qty, nav * lev / raw_close)
 
 
 def _desired_qty_before_liq_cap(
@@ -313,17 +317,14 @@ def _desired_qty_before_liq_cap(
         and adj_atr > 1e-9
         and adj_close > 1e-9
     ):
-        raw_atr = float(raw_close) * (adj_atr / adj_close)
-        if raw_atr > 1e-9:
+        raw_atr = raw_close * D(str(adj_atr / adj_close))
+        if raw_atr > D("0.000000001"):
             # per-bar target = annual target / sqrt(bars per year of *this* timeframe).
             per_bar_target_vol = sizing.target_annual_vol / math.sqrt(
                 annual_bars(instrument.market, timeframe)
             )
-            risk_budget = float(nav) * per_bar_target_vol
-            vol_qty = risk_budget / raw_atr
-            max_frac_qty = float(nav * frac / raw_close)
-            chosen = min(vol_qty, max_frac_qty)
-            return D(f"{max(0.0, chosen):.10f}")
+            risk_budget = nav * D(str(per_bar_target_vol))
+            return min(risk_budget / raw_atr, nav * frac / raw_close)
 
     if sizing.method == "HALF_KELLY" and len(recent_trades) >= 10:
         wins = [float(t.net_pnl) for t in recent_trades if t.net_pnl > 0]
@@ -531,6 +532,8 @@ class _BacktestRunner:
                 tax=total_tax,
                 slippage_cost=total_slip,
                 funding_pnl=pos.funding_pnl,
+                entry_leverage=pos.entry_leverage,
+                initial_margin=pos.initial_margin,
                 mae_pct=quantize_decimal(min(Decimal("0"), mae_pct), 6),
                 mfe_pct=quantize_decimal(max(Decimal("0"), mfe_pct), 6),
                 r_multiple=quantize_decimal(r_mult, 4),
@@ -720,7 +723,52 @@ class _BacktestRunner:
         )
         max_cash = self.ledger.account_balance(AccountCode.CASH)
         exec_qty = ord_obj.qty
-        if ord_obj.side == Side.BUY and self.cost.max_leverage <= Decimal("1"):
+        rex = self.strategy.risk_exits
+        adj_c_prev = float(self.adj_closes[max(0, bar_idx - 1)])
+        raw_atr = (
+            quantize_decimal(fill_px * D(str(pend.atr_at_signal / adj_c_prev)), 8)
+            if (math.isfinite(pend.atr_at_signal) and pend.atr_at_signal > 0 and adj_c_prev > 0)
+            else fill_px * D("0.02")
+        )
+        stop_px, tp_px = self._compute_initial_barriers(ord_obj.side, fill_px, raw_atr)
+        init_stop_dist = abs(fill_px - stop_px) if stop_px is not None else raw_atr * D("2")
+        trail_pct = D(f"{rex.trailing_stop_pct:.6f}") if rex.trailing_stop_pct else None
+        trail_atr = raw_atr * D(f"{rex.trailing_atr_mult:.6f}") if rex.trailing_atr_mult else None
+
+        eff_entry_lev = max(Decimal("1"), self.cost.max_leverage)
+        if (
+            self.inst.market == MarketType.CRYPTO_PERP
+            and self.cost.margin_mode == "ISOLATED"
+            and self.cost.isolated_leverage == "MAX"
+            and self.strategy.position_sizing.method == "VOLATILITY_TARGET"
+        ):
+            # Recheck at execution in case a gap changed the notional tier or cash requirement.
+            if fill_px <= 0 or init_stop_dist * 2 >= fill_px:
+                return False
+            eff_entry_lev = safe_leverage_for_stop(
+                stop_distance=init_stop_dist / fill_px,
+                tiers=self.liq_tiers,
+                notional=exec_qty * fill_px,
+                fee_rate=self.cost.taker_fee_rate,
+                user_cap=eff_entry_lev,
+            )
+            budget = min(
+                max_cash * D(str(self.strategy.position_sizing.fraction)),
+                max_cash - comm - tax,
+            )
+            allowed = self.risk_gate.round_to_lot(
+                budget * eff_entry_lev / fill_px,
+                lot_size=self.inst.lot_size,
+                qty_decimals=self.inst.qty_decimals,
+            )
+            if allowed < exec_qty:
+                exec_qty = allowed
+                comm, tax = compute_commission_and_tax(
+                    side=ord_obj.side, qty=exec_qty, fill_price=fill_px,
+                    cost_profile=self.cost, is_maker=is_maker,
+                )
+                slip_cost = quantize_decimal(abs(fill_px - decision_px) * exec_qty, 8)
+        elif ord_obj.side == Side.BUY and self.cost.max_leverage <= Decimal("1"):
             needed = exec_qty * fill_px + comm + tax
             if needed > max_cash and fill_px > Decimal("0"):
                 affordable = max(Decimal("0"), (max_cash - comm - tax) * D("0.998")) / fill_px
@@ -758,19 +806,6 @@ class _BacktestRunner:
         self.fills.append(entry_fill)
         self.ledger.book_fill(entry_fill)
 
-        rex = self.strategy.risk_exits
-        adj_c_prev = float(self.adj_closes[max(0, bar_idx - 1)])
-        raw_atr = (
-            D(f"{float(fill_px) * (pend.atr_at_signal / adj_c_prev):.8f}")
-            if (math.isfinite(pend.atr_at_signal) and pend.atr_at_signal > 0 and adj_c_prev > 0)
-            else fill_px * D("0.02")
-        )
-        stop_px, tp_px = self._compute_initial_barriers(ord_obj.side, fill_px, raw_atr)
-        init_stop_dist = abs(fill_px - stop_px) if stop_px is not None else raw_atr * D("2")
-        trail_pct = D(f"{rex.trailing_stop_pct:.6f}") if rex.trailing_stop_pct else None
-        trail_atr = raw_atr * D(f"{rex.trailing_atr_mult:.6f}") if rex.trailing_atr_mult else None
-
-        eff_entry_lev = max(Decimal("1"), self.cost.max_leverage)
         if self.cost.isolated_leverage == "MIN_NEEDED" and max_cash > Decimal("0"):
             need = (exec_qty * fill_px / max_cash).to_integral_value(rounding=ROUND_CEILING)
             eff_entry_lev = min(eff_entry_lev, max(Decimal("1"), need))
@@ -800,6 +835,7 @@ class _BacktestRunner:
             highest_seen=fill_px,
             lowest_seen=fill_px,
             initial_margin=init_margin,
+            entry_leverage=eff_entry_lev,
             is_manual=ord_obj.is_manual,
             limit_fill=is_maker,
         )
@@ -877,7 +913,7 @@ class _BacktestRunner:
                     side="LONG" if is_long else "SHORT",
                     entry=pos.entry_price,
                     qty=pos.qty,
-                    leverage=self.cost.max_leverage,
+                    leverage=pos.entry_leverage,
                     tiers=self.liq_tiers,
                     margin=pos.initial_margin + pos.funding_pnl,
                 )

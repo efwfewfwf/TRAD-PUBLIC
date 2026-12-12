@@ -158,16 +158,14 @@ def crypto_history(inst: Instrument, tf: str, count: int, clock: int) -> History
     return bars, ()
 
 
-def yahoo(symbol: str, tf: str, short: bool) -> dict[str, Any]:
+def yahoo(symbol: str, tf: str, short: bool, *, period: tuple[int, int] | None = None) -> dict[str, Any]:
     if tf == "4h":
         raise ValueError("股票盤中週期最高可選 1 小時。")
     span = {"1m": "7d", "1h": "2y", "1d": "10y"}.get(tf, "60d")
-    data = fetch(
-        STOCK + symbol,
-        interval=tf,
-        range=("5d" if tf == "1d" else "1d") if short else span,
-        events="div,splits",
-    )
+    bounds: dict[str, str | int] = {"range": ("5d" if tf == "1d" else "1d") if short else span}
+    if period is not None:
+        bounds = {"period1": period[0], "period2": period[1]}
+    data = fetch(STOCK + symbol, interval=tf, events="div,splits", **bounds)
     result = data["chart"]["result"]
     if not result or not result[0].get("timestamp"):
         raise ValueError("該標的沒有可用 K 棒")
@@ -206,7 +204,12 @@ def stock_rows(data: dict[str, Any], inst: Instrument, tf: str) -> list[list[Any
 
 
 def stock_history(inst: Instrument, tf: str, count: int, clock: int) -> History:
-    data = yahoo(inst.symbol, tf, False)
+    period = None
+    if tf == "1d" and (clock // DAY < now() // DAY or count > 2200):
+        # Anchor older daily queries to the requested end. Allow for weekends and holidays.
+        first = max(0, clock - (count * 2 + 30) * DAY)
+        period = (first // 1000, clock // 1000)
+    data = yahoo(inst.symbol, tf, False, period=period)
     rows = stock_rows(data, inst, tf)
     bars = closed_bars(rows, inst.symbol, clock, tf)[-count:]
     dividends = {
