@@ -70,7 +70,8 @@ function recent(chart: IChartApi, count: number) {
   chart.timeScale().setVisibleLogicalRange({ from: count - visible, to: count + 5 });
 }
 
-export function SpotChart({ live,tf,bars, palette, custom, view, setView, focus, symbol, replay, precision }: {
+export function SpotChart({ fitRange, live,tf,bars, palette, custom, view, setView, focus, symbol, replay, precision }: {
+  fitRange: boolean;
   live?:Candle;tf:string;bars: Candle[]; palette: ChartPalette; custom: {key:string;overlay:boolean}[]; focus: {entry:number}|null; symbol:string; replay:boolean; precision:number; view: View; setView: (value: View) => void;
 }) {
   const price = new Intl.NumberFormat('en-US',{minimumFractionDigits:2,maximumFractionDigits:precision});
@@ -146,6 +147,7 @@ export function SpotChart({ live,tf,bars, palette, custom, view, setView, focus,
       }))));
     }
     if (!replay && viewport.current) chart.timeScale().setVisibleLogicalRange(viewport.current);
+    else if (!replay && fitRange) chart.timeScale().fitContent();
     else recent(chart, bars.length);
     const byTime = new Map(bars.map(b => [b.time, b]));
     update.current=b=>{candles.update(b);volumeUpdate(b);byTime.set(b.time,b)};
@@ -156,7 +158,7 @@ export function SpotChart({ live,tf,bars, palette, custom, view, setView, focus,
       api.current = null;
       chart.remove();
     };
-  }, [bars, palette, view, custom, replay, scale, precision,tf]);
+  }, [bars, palette, view, custom, replay, scale, precision,tf,fitRange]);
   useEffect(()=>{if(live&&!replay)update.current(live)},[live,bars,palette,view,custom,replay,scale,precision,tf]);
 
   useEffect(()=>{

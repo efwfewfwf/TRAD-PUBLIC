@@ -193,7 +193,7 @@ function Workspace({catalog:base}:{catalog:Catalog}){
                   <span>成交量 {number(shown.volume,0)}</span>
                   {!cursor && <span className="ml-auto">多／空筆數　<b className="text-up">{report.long} 多</b> / <b className="text-down">{report.short} 空</b></span>}
                 </section>
-                <SpotChart tf={tf} live={live} symbol={report.symbol} bars={bars} palette={palette} custom={report.custom}
+                <SpotChart fitRange={!!dates} tf={tf} live={live} symbol={report.symbol} bars={bars} palette={palette} custom={report.custom}
                   view={view} setView={setView} focus={focus} replay={!!cursor} precision={report.precision}/>
               </div>
               {!cursor && <Summary r={report} settings={settings}/>}

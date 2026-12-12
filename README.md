@@ -2,7 +2,7 @@
 
 在本機設計交易策略，回測台股、美股、加密貨幣現貨與永續合約。用滑鼠在 K 線上查看價格與指標，點選交易編號回到進出場位置，或逐根重播最近的 100 根 K 棒。
 
-**[下載 Windows 啟動包 v2.2.0](https://github.com/efwfewfwf/TRAD-PUBLIC/releases/latest/download/TRAD-PUBLIC-v2.2.0.zip)**　·　[查看發行說明](https://github.com/efwfewfwf/TRAD-PUBLIC/releases)
+**[下載 Windows 啟動包 v2.3.0](https://github.com/efwfewfwf/TRAD-PUBLIC/releases/download/v2.3.0/TRAD-PUBLIC-v2.3.0.zip)**　·　[查看發行說明](https://github.com/efwfewfwf/TRAD-PUBLIC/releases)
 
 ![圖表復盤與逐筆交易明細](docs/chart.png)
 
