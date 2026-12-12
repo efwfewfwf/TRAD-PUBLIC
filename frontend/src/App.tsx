@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CandlestickChart, Monitor, Moon, Palette, Play, Settings2, SlidersHorizontal, Sun } from 'lucide-react';
+import { Briefcase, CandlestickChart, Monitor, Moon, Palette, Play, Settings2, SlidersHorizontal, Sun } from 'lucide-react';
 import { useThemeSettings } from './theme/chartTheme';
 import { KittenDance } from './components/KittenDance';
 import { SpotChart, dateOf, initialView } from './components/SpotChart';
@@ -9,6 +9,7 @@ import { BacktestWindow, type WindowSettings } from './components/BacktestWindow
 import { Parameters, Summary, Trades } from './components/Review';
 import { MarketPicker, Price, useQuote } from './components/MarketPicker';
 import { Composer } from './components/Composer';
+import { Portfolio } from './components/Portfolio';
 
 const libraryKey='quant-replay.programs.v2';
 function readLibrary():Program[]{
@@ -30,6 +31,7 @@ function Workspace({catalog:base}:{catalog:Catalog}){
   const perp = asset.startsWith('PERP:');
   const [panel,setPanel]=useState(false);
   const [editing,setEditing]=useState(false);
+  const [portfolio,setPortfolio]=useState(false);
   const [draft,setDraft]=useState(program);
   const [choice,setChoice]=useState(0);
   const [draftCsv,setDraftCsv]=useState<string|null>(null);
@@ -43,7 +45,7 @@ function Workspace({catalog:base}:{catalog:Catalog}){
   const last=bars?.at(-1);
   const prev=bars?.at(-2);
 
-  const quote=useQuote(asset,tf,!csv&&!cursor&&!editing);
+  const quote=useQuote(asset,tf,!csv&&!cursor&&!editing&&!portfolio);
   const current=quote.data?.bar;
   const live=!dates&&current&&!current.is_final&&last&&current.ts_event>last.ts_event&&!report?.offline?current:undefined;
   const shown=live??last;
@@ -57,6 +59,7 @@ function Workspace({catalog:base}:{catalog:Catalog}){
     return ()=>clearTimeout(timer);
   },[dates,closed,last?.ts_event,cursor,editing,report?.offline]);
   useEffect(()=>{
+    if(portfolio)return;
     const controller=new AbortController();
     const id=setTimeout(()=>{
       request<Report>('backtest',{...session.settings,...session.dates,online:true,timeframe:session.tf,count:session.count,asset:session.asset,program:session.program,csv:session.csv},controller.signal)
@@ -64,7 +67,7 @@ function Workspace({catalog:base}:{catalog:Catalog}){
       .catch(err=>{if(!controller.signal.aborted)setError(String(err))});
     },0);
     return ()=>{clearTimeout(id);controller.abort()};
-  },[session,revision]);
+  },[session,revision,portfolio]);
   useEffect(()=>{
     if(!playing||!report) return;
     if(cursor>=report.bars.length){setPlaying(false);return}
@@ -91,7 +94,7 @@ function Workspace({catalog:base}:{catalog:Catalog}){
   }
   function edit(){
     if(!editing){setChoice(index);setDraft(program);setDraftCsv(csv);}
-    setPanel(false);setPlaying(false);setCursor(0);setEditing(true);
+    setPanel(false);setPlaying(false);setCursor(0);setEditing(true);setPortfolio(false);
   }
   function create(copy:boolean){
     let n=1;
@@ -121,15 +124,15 @@ function Workspace({catalog:base}:{catalog:Catalog}){
         <div className="row">
           <h1 className="flex items-center gap-2 text-base font-bold"><CandlestickChart size={21} className="text-accent"/>TRAD PUBLIC
             <span className="rounded bg-accent-soft text-accent px-2 py-1 text-xs">v2.3</span></h1>
-          <MarketPicker asset={asset} assets={catalog.assets} choose={changeAsset}/>
-          {!editing && (perp ? <label className="row leverage">逐倉槓桿上限
+          {!portfolio&&<MarketPicker asset={asset} assets={catalog.assets} choose={changeAsset}/>}
+          {!editing && !portfolio && (perp ? <label className="row leverage">逐倉槓桿上限
             <select aria-label="逐倉槓桿上限" value={settings.leverage}
               onChange={e=>run({settings:{...settings,leverage:Number(e.target.value)}})}>
               {Array.from({length:20},(_,i)=><option key={i} value={i+1}>{i+1}×</option>)}
             </select>
           </label> : !csv&&market(asset)==='加密貨幣'&&catalog.assets[contract]&&
             <button className="control" onClick={()=>changeAsset(contract)}>切換永續槓桿</button>)}
-          {!csv&&!cursor&&!editing&&<Price quote={quote} asset={asset} precision={report?.precision}/>}
+          {!csv&&!cursor&&!editing&&!portfolio&&<Price quote={quote} asset={asset} precision={report?.precision}/>}
         </div>
         <div className="row">
           <button className="control" onClick={()=>setUpDownMode(upDownMode==='intl'?'tw':upDownMode==='tw'?'cb':'intl')}>
@@ -147,10 +150,10 @@ function Workspace({catalog:base}:{catalog:Catalog}){
         </select>
         <button className="control" onClick={()=>create(false)}>＋ 新增策略</button>
         <button className="control" aria-expanded={panel} onClick={()=>setPanel(!panel)}><Settings2 size={15}/>回測參數</button>
-        <span className="ml-auto text-secondary" data-testid="actual-range">
+        {!portfolio&&<span className="ml-auto text-secondary" data-testid="actual-range">
           {csv?'CSV 匯入':report?.offline?'離線快照':cryptoAsset(asset)?'Binance '+(perp?'永續':'現貨'):'Yahoo Finance'}
           {report && !cursor && <> · {dateOf(report.bars[0],tf)} 至 {dateOf(report.bars.at(-1)!,tf)} UTC · {frames[tf]} <b className={count&&report.bars.length<count?'text-warn':''}>{report.bars.length} 根{count&&report.bars.length<count?'（不足 '+count+' 根）':''}</b></>}
-        </span>
+        </span>}
       </div>}
       {!editing && <BacktestWindow key={[tf,count,dates?.start_date,dates?.end_date,settings.years].join('/')}
         asset={asset} csv={!!csv} tf={tf} count={count} dates={dates} years={settings.years}
@@ -158,8 +161,9 @@ function Workspace({catalog:base}:{catalog:Catalog}){
     </header>
     <div className="studio-body">
       <nav className="rail" aria-label="工作區">
-        <button className="nav-item" aria-pressed={!editing} onClick={()=>setEditing(false)}><CandlestickChart size={19}/>圖表復盤</button>
+        <button className="nav-item" aria-pressed={!editing&&!portfolio} onClick={()=>{setEditing(false);setPortfolio(false)}}><CandlestickChart size={19}/>圖表復盤</button>
         <button className="nav-item" aria-pressed={editing} onClick={edit}><SlidersHorizontal size={19}/>策略指標</button>
+        <button className="nav-item" aria-pressed={portfolio} onClick={()=>{setEditing(false);setPlaying(false);setCursor(0);setFocus(null);setPortfolio(true)}}><Briefcase size={19}/>投資組合</button>
         <KittenDance/>
       </nav>
       <main className="min-w-0 space-y-3">
@@ -169,7 +173,10 @@ function Workspace({catalog:base}:{catalog:Catalog}){
           apply={async()=>{
             const picked=choice<0||choice>=base.programs.length?await save():{index:choice,program:draft};
             run({...picked,csv:draftCsv,...(draftCsv?{tf:'1d'}:{})});
-          }}/> : <>
+          }}/> : portfolio ? <>
+          {panel && <Parameters asset={asset} settings={settings} apply={value=>run({settings:value})} close={()=>setPanel(false)}/>}
+          <Portfolio catalog={catalog} asset={asset} program={program} settings={settings} tf={tf} count={count} dates={dates} palette={palette} switchMarket={changeAsset}/>
+        </> : <>
           {panel && <Parameters asset={asset} settings={settings} apply={value=>run({settings:value})} close={()=>setPanel(false)}/>}
           {error ? <div role="alert" className="block-panel text-warn row">{error}
             <button className="control" onClick={edit}>調整策略</button>

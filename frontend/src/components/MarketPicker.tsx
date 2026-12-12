@@ -3,7 +3,7 @@ import { Search, X } from 'lucide-react';
 import { cryptoAsset, market, markets, number, request, symbol } from './studio';
 import type { Candle } from './SpotChart';
 
-export function MarketPicker({assets,asset,choose}:{assets:Record<string,string>;asset:string;choose:(key:string)=>void}){
+export function MarketPicker({assets,asset,choose,label}:{assets:Record<string,string>;asset:string;choose:(key:string)=>void;label?:string}){
   const [query,setQuery]=useState('');
   const [open,setOpen]=useState(false);
   const [limit,setLimit]=useState(60);
@@ -26,7 +26,7 @@ export function MarketPicker({assets,asset,choose}:{assets:Record<string,string>
     </select>
     <div className="picker" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setOpen(false)}}>
       <button className="control font-semibold" aria-label="交易標的" aria-expanded={open} onClick={()=>{setOpen(!open);setQuery('');setLimit(60)}}>
-        <Search size={15}/>{symbol(asset)} <span className="truncate text-secondary">{assets[asset]}</span> ▾
+        <Search size={15}/>{label??<>{symbol(asset)} <span className="truncate text-secondary">{assets[asset]}</span></>} ▾
       </button>
       {open && <div className="block-panel choices">
         <div className="row">

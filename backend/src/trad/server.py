@@ -5,22 +5,24 @@ from collections import defaultdict
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
-from trad.analytics.metrics import compute_quant_metrics
+from trad.analytics.metrics import QuantMetricsReport, compute_quant_metrics
+from trad.analytics.portfolio import combine
 from trad.api.csrf import CrossSiteWriteGuard
 from trad.api.heavy import HeavyWorkLimiter
 from trad.data import feeds
 from trad.data.adjuster import build_causal_adjusted_frame
 from trad.data.quotes import ASSETS, instrument, snapshot, uploaded_csv
-from trad.domain.models import Bar, CostProfile
+from trad.domain.annualization import annual_bars
+from trad.domain.models import Bar, CorporateAction, CostProfile, Instrument
 from trad.domain.types import D, MarketType, timeframe_to_ms
-from trad.engine.backtester import exposure_summary, run_backtest
+from trad.engine.backtester import BacktestResult, exposure_summary, run_backtest
 from trad.indicators.expression import certify
 from trad.strategy.dsl import (
     ConditionLeaf,
@@ -165,7 +167,7 @@ def load_bars() -> tuple[Bar, ...]:
 
 
 app = FastAPI(title="TRAD PUBLIC", openapi_url=None)
-app.add_middleware(HeavyWorkLimiter, limit=2, max_waiting=2, prefixes=("/api/backtest",))
+app.add_middleware(HeavyWorkLimiter, limit=2, max_waiting=2, prefixes=("/api/backtest", "/api/portfolio"))
 app.add_middleware(CrossSiteWriteGuard, allowed_origins=[])
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 
@@ -220,7 +222,19 @@ def backtest(settings: Settings) -> dict[str, Any]:
         raise HTTPException(422, detail=str(exc)) from exc
 
 
-def execute(settings: Settings) -> dict[str, Any]:
+class Run(NamedTuple):
+    inst: Instrument
+    bars: tuple[Bar, ...]
+    dividends: tuple[CorporateAction, ...]
+    result: BacktestResult
+    report: QuantMetricsReport
+    online: bool
+    offline: bool
+    perp: bool
+    notices: list[str]
+
+
+def simulate(settings: Settings) -> Run:
     tf = settings.timeframe
     online = settings.online or settings.asset not in ASSETS or tf != "1d"
     inst = feeds.resolve(settings.asset) if online else instrument(settings.asset)
@@ -318,7 +332,11 @@ def execute(settings: Settings) -> dict[str, Any]:
         instrument=inst,
         actions=dividends,
     )
-    report = compute_quant_metrics(result)
+    return Run(inst, bars, dividends, result, compute_quant_metrics(result), online, offline, perp, notices)
+
+
+def execute(settings: Settings) -> dict[str, Any]:
+    inst, bars, dividends, result, report, online, offline, perp, notices = simulate(settings)
     at_close = {b.ts_init: b.ts_event for b in bars}
 
     def event(ts: int, reason: str) -> int:
@@ -387,7 +405,7 @@ def execute(settings: Settings) -> dict[str, Any]:
         "offline": offline,
         "perp": perp,
         "notices": notices,
-        "warmup": cfg.warmup_bars,
+        "warmup": result.warmup_bars,
         "leverage": settings.leverage,
         "liquidations": sum(t.exit_reason.value == "LIQUIDATION" for t in result.trades),
         "avg_exposure": exposure_summary(result)["avg_exposure"],
@@ -430,6 +448,60 @@ def execute(settings: Settings) -> dict[str, Any]:
         "edge": report.edge_to_cost_ratio,
         "gate": report.gatekeeper.status,
         "reasons": report.gatekeeper.failed_reasons,
+    }
+
+
+class PortfolioSettings(Settings):
+    assets: list[str] = Field(min_length=2, max_length=8)
+
+
+@app.post("/api/portfolio")
+def portfolio(settings: PortfolioSettings) -> dict[str, Any]:
+    try:
+        return build_portfolio(settings)
+    except (SyntaxError, ValueError, TypeError, ArithmeticError) as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+
+
+def build_portfolio(settings: PortfolioSettings) -> dict[str, Any]:
+    if settings.csv is not None:
+        raise ValueError("投資組合不支援 CSV 匯入")
+    assets = list(dict.fromkeys(settings.assets))
+    if len(assets) < 2:
+        raise ValueError("投資組合至少需要 2 個不同標的")
+    kinds = {(i.market, i.quote_currency) for i in map(feeds.resolve, assets)}
+    if len(kinds) > 1:
+        raise ValueError("投資組合的標的須屬於同一市場並使用相同計價幣別，例如都以 USDT 計價")
+    market = next(iter(kinds))[0]
+    runs = {a: simulate(settings.model_copy(update={"asset": a})) for a in assets}
+
+    def curve(r: Run, bench: bool) -> list[tuple[int, float]]:
+        points = r.result.equity_curve[r.result.active_start_index :]
+        return [(p.ts_event, float(p.benchmark_equity if bench else p.net_equity)) for p in points]
+
+    combined = combine(
+        {a: curve(r, False) for a, r in runs.items()},
+        {a: curve(r, True) for a, r in runs.items()},
+        annual_bars(market, settings.timeframe),
+    )
+    return {
+        **combined,
+        "offline": any(r.offline for r in runs.values()),
+        "currency": next(iter(runs.values())).inst.quote_currency,
+        "assets": [
+            {
+                "asset": a,
+                "symbol": r.inst.symbol,
+                "offline": r.offline,
+                "start": r.bars[r.result.active_start_index].ts_event,
+                "sharpe": r.report.sharpe_net,
+                "net": r.report.net_total_return,
+                "drawdown": r.report.max_drawdown_pct,
+                "benchmark": r.report.benchmark_total_return,
+                "trades": len(r.result.trades),
+            }
+            for a, r in runs.items()
+        ],
     }
 
 
