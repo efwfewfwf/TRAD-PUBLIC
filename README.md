@@ -14,6 +14,26 @@
 
 直接從 Git 取得原始碼時，請一併安裝 Node.js 22.12 以上與 npm。首次啟動會自動執行 `npm ci` 和前端建置。
 
+### 用命令列啟動（uv）
+
+已安裝 [uv](https://docs.astral.sh/uv/) 時，不必另外安裝 Python 3.13 或建立虛擬環境，uv 會自動下載。在專案根目錄執行：
+
+```powershell
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run build
+uv run --no-project --python 3.13 --with-requirements requirements.txt python run.py
+```
+
+前兩行只在第一次或修改 `frontend/src` 後執行。之後啟動只需要最後一行。
+
+若出現 `WinError 10048`，代表 8877 埠已被其他程式占用，先關掉另一個 TRAD 再啟動。
+
+執行後端測試：
+
+```powershell
+uv run --no-project --python 3.13 --with-requirements requirements.txt --with pytest --with httpx python -m pytest backend/tests -q
+```
+
 ## 第一次回測
 
 1. 在左上選擇市場，點放大鏡搜尋代碼、交易對或名稱，例如 6488、AMD、ADA/USDT。選擇 1、5、15、30 分鐘、1 小時或日線，加密市場另有 4 小時。輸入 20 到 3,000 根，按「套用根數」。日線也可直接選 1、3 或 5 年，每年按 365 個日曆日回推。也可以填入起日和迄日，再按「執行回測」。日期按 UTC 計算，包含首尾兩日，需有 2 到 3,000 根已收盤 K 棒。指標另取暖機資料，頁面顯示實際回測起訖與根數。選定日期後，頂端仍可看最新報價，圖表和績效只使用選定期間的已收盤資料。按「前一期」或「後一期」可向前或向後平移同樣的日曆天數，「清除日期」會回到最近區間。
