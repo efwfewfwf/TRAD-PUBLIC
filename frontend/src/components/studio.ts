@@ -35,7 +35,7 @@ interface Trade {
 }
 export interface Report {
   notices:string[]; warmup:number; leverage:number; liquidations:number; avg_exposure:number;
-  offline:boolean;perp:boolean;bars: Candle[]; precision:number; trades: Trade[]; currency: string; symbol: string; ending_equity: string;
+  offline:boolean;source:string;perp:boolean;bars: Candle[]; precision:number; trades: Trade[]; currency: string; symbol: string; ending_equity: string;
   gross: number; net: number; win: number; drawdown: number; long: number; short: number; edge: number;
   gate: 'PASS' | 'WARN_LOW_SAMPLE' | 'FAIL'; reasons: string[]; benchmark: number; sharpe: number;
   sortino: number; profit_factor: number; payoff: number; cagr: number;

@@ -3,6 +3,7 @@
 import json
 import time
 from dataclasses import replace
+from datetime import date
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
@@ -19,7 +20,10 @@ DIRECTORY: dict[str, list[str]] = json.loads(Path(__file__).with_name("directory
 SPOT = "https://data-api.binance.vision/api/v3/"
 PERP = "https://fapi.binance.com/fapi/v1/"
 STOCK = "https://query1.finance.yahoo.com/v8/finance/chart/"
+FINMIND = "https://api.finmindtrade.com/api/v4/data"
 DAY = 86400000
+HOUR = 3600000
+EPOCH = date(1970, 1, 1).toordinal()
 History = tuple[tuple[Bar, ...], tuple[CorporateAction, ...]]
 
 
@@ -228,13 +232,61 @@ def stock_history(inst: Instrument, tf: str, count: int, clock: int) -> History:
     return bars, tuple(actions)
 
 
+@lru_cache(maxsize=64)
+def finmind(dataset: str, code: str, hour: int) -> list[dict[str, Any]]:
+    # Whole history per stock, refreshed at most hourly: backtests slice it instead of spending
+    # the anonymous quota on every parameter change.
+    data = fetch(FINMIND, dataset=dataset, data_id=code, start_date="1990-01-01")
+    if data.get("status") != 200:
+        raise ValueError(data.get("msg") or "FinMind 暫時無法提供資料")
+    rows: list[dict[str, Any]] = data["data"]
+    return rows
+
+
+def finmind_history(inst: Instrument, count: int, clock: int) -> History:
+    """Taiwan daily bars from FinMind, stamped like Yahoo: 09:00-13:30 Asia/Taipei."""
+    code = inst.symbol.split(".")[0]
+    hour = now() // HOUR
+    rows: list[list[Any]] = []
+    for p in finmind("TaiwanStockPrice", code, hour):
+        o, h, low, c, v = (D(p[k]) for k in ("open", "max", "min", "close", "Trading_Volume"))
+        if min(o, h, low, c) <= 0:
+            continue
+        t = (date.fromisoformat(p["date"]).toordinal() - EPOCH) * DAY + HOUR
+        rows.append([t, o, max(h, o, c), min(low, o, c), c, v, t + 270 * 60000 - 1])
+    bars = closed_bars(rows, inst.symbol, clock)[-count:]
+    if not bars:
+        raise ValueError("FinMind 沒有可用的日 K")
+    days = {b.ts_event // DAY: b.ts_event for b in bars}
+    actions: list[CorporateAction] = []
+    for e in finmind("TaiwanStockDividendResult", code, hour):
+        ts = days.get(date.fromisoformat(e["date"]).toordinal() - EPOCH)
+        if ts is None:
+            continue
+        if "權" in e["stock_or_cache_dividend"]:
+            # Stock dividends lower the share price like a split; a combined 權息 event is booked
+            # wholly as a split, which keeps position value continuous.
+            ratio = D(e["before_price"]) / D(e["after_price"])
+            act = CorporateAction(symbol=inst.symbol, ex_ts=ts, action_type="SPLIT", split_ratio=ratio)
+        else:
+            cash = D(e["stock_and_cache_dividend"])
+            act = CorporateAction(symbol=inst.symbol, ex_ts=ts, action_type="DIVIDEND", cash_dividend=cash)
+        actions.append(act)
+    return bars, tuple(actions)
+
+
 @lru_cache(maxsize=24)
-def history(asset: str, tf: str, count: int, minute: int) -> History:
+def history(asset: str, tf: str, count: int, minute: int) -> tuple[*History, str]:
     inst = resolve(asset)
     clock = minute * 60000
     if inst.market in (MarketType.CRYPTO_SPOT, MarketType.CRYPTO_PERP):
-        return crypto_history(inst, tf, count, clock)
-    return stock_history(inst, tf, count, clock)
+        return (*crypto_history(inst, tf, count, clock), "Binance")
+    if inst.market == MarketType.TW_EQUITY and tf == "1d":
+        try:
+            return (*finmind_history(inst, count, clock), "FinMind")
+        except (ValueError, KeyError, TypeError, ArithmeticError):
+            pass
+    return (*stock_history(inst, tf, count, clock), "Yahoo Finance")
 
 
 @lru_cache(maxsize=64)

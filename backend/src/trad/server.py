@@ -232,6 +232,7 @@ class Run(NamedTuple):
     offline: bool
     perp: bool
     notices: list[str]
+    source: str
 
 
 def simulate(settings: Settings) -> Run:
@@ -267,12 +268,13 @@ def simulate(settings: Settings) -> Run:
                 Formula(code=study.formula, params={k: float(v) for k, v in study.params.items()})
             )
     offline = False
+    source = ""
     if settings.csv is not None:
         history, dividends = uploaded_csv(settings.csv, inst.symbol)
     elif online:
         want = target + cfg.warmup_bars
         try:
-            history, dividends = feeds.history(settings.asset, tf, want, clock // 60000)
+            history, dividends, source = feeds.history(settings.asset, tf, want, clock // 60000)
         except (ValueError, IndexError, KeyError, TypeError, ArithmeticError) as exc:
             if tf != "1d" or settings.asset not in ASSETS:
                 raise ValueError(
@@ -284,6 +286,8 @@ def simulate(settings: Settings) -> Run:
         history, dividends = snapshot(settings.asset)
         offline = True
     notices: list[str] = []
+    if source == "Yahoo Finance" and inst.market == MarketType.TW_EQUITY and tf == "1d":
+        notices.append("FinMind 暫時無法提供台股日線，本次改用 Yahoo Finance。")
     if window:
         history = tuple(b for b in history if b.ts_init <= clock and b.ts_event < clock)
         first_bar = next((i for i, b in enumerate(history) if b.ts_event >= window[0]), len(history))
@@ -332,11 +336,12 @@ def simulate(settings: Settings) -> Run:
         instrument=inst,
         actions=dividends,
     )
-    return Run(inst, bars, dividends, result, compute_quant_metrics(result), online, offline, perp, notices)
+    report = compute_quant_metrics(result)
+    return Run(inst, bars, dividends, result, report, online, offline, perp, notices, source)
 
 
 def execute(settings: Settings) -> dict[str, Any]:
-    inst, bars, dividends, result, report, online, offline, perp, notices = simulate(settings)
+    inst, bars, dividends, result, report, online, offline, perp, notices, source = simulate(settings)
     at_close = {b.ts_init: b.ts_event for b in bars}
 
     def event(ts: int, reason: str) -> int:
@@ -414,6 +419,7 @@ def execute(settings: Settings) -> dict[str, Any]:
     return {
         "trades": trades,
         "offline": offline,
+        "source": source,
         "perp": perp,
         "notices": notices,
         "warmup": result.warmup_bars,
