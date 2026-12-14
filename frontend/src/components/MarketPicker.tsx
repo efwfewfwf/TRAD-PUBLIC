@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Search, X } from 'lucide-react';
 import { cryptoAsset, market, markets, number, request, symbol } from './studio';
+import type { UTCTimestamp } from 'lightweight-charts';
 import type { Candle } from './SpotChart';
 
 export function MarketPicker({assets,asset,choose,label}:{assets:Record<string,string>;asset:string;choose:(key:string)=>void;label?:string}){
@@ -57,17 +58,45 @@ export function useQuote(asset:string,tf:string,enabled:boolean){
     setData(undefined); setLost(false);
     if(!enabled)return;
     const ctl=new AbortController();
+    const crypto=cryptoAsset(asset);
     let timer:number;
+    let ws:WebSocket|undefined;
+    let idle:number;
+    // Crypto: one REST snapshot, then Binance kline stream pushes; on disconnect or 15 s of silence, retry from REST.
+    function stream(){
+      const host=market(asset)==='永續合約'?'wss://fstream.binance.com/market/ws/':'wss://data-stream.binance.vision/ws/';
+      const sock=ws=new WebSocket(host+symbol(asset).replace('/','').toLowerCase()+'@kline_'+tf);
+      const arm=()=>{clearTimeout(idle);idle=window.setTimeout(()=>sock.close(),15000)};
+      arm();
+      sock.onmessage=e=>{
+        arm();
+        const {E,k}=JSON.parse(e.data as string);
+        if(!k)return;
+        const ends=k.T+1;
+        setData({asset,tf,price:k.c,timestamp:E,active:true,previous:k.t-(ends-k.t),bar:{
+          ts_event:k.t,time:k.t/1000 as UTCTimestamp,ts_init:Date.now(),ends,
+          open:+k.o,high:+k.h,low:+k.l,close:+k.c,volume:+k.v,is_final:k.x,actions:[],hist:null,
+        }});
+        setLost(false);
+      };
+      sock.onclose=()=>{
+        clearTimeout(idle);
+        if(ctl.signal.aborted)return;
+        setLost(true);
+        timer=window.setTimeout(tick,3000);
+      };
+    }
     async function tick(){
       try {
         const q=await request<Quote>('quote?asset='+encodeURIComponent(asset)+'&tf='+tf,undefined,ctl.signal);
         if(ctl.signal.aborted)return;
         setData(q);setLost(false);
+        if(crypto)return stream();
       }catch{if(!ctl.signal.aborted)setLost(true)}
-      if(!ctl.signal.aborted)timer=window.setTimeout(tick,cryptoAsset(asset)?1000:10000);
+      if(!ctl.signal.aborted)timer=window.setTimeout(tick,crypto?3000:10000);
     }
     void tick();
-    return ()=>{ctl.abort();clearTimeout(timer)};
+    return ()=>{ctl.abort();clearTimeout(timer);clearTimeout(idle);ws?.close()};
   },[asset,tf,enabled]);
   return {data:enabled&&data?.asset===asset&&data.tf===tf?data:undefined,lost};
 }

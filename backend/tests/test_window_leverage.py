@@ -49,13 +49,13 @@ def test_intraday_older_than_latest_count(monkeypatch: pytest.MonkeyPatch) -> No
     start = stamp("2024-03-03")
     hour = 3600000
 
-    def fixture(asset: str, tf: str, count: int, minute: int) -> feeds.History:
+    def fixture(asset: str, tf: str, count: int, minute: int) -> tuple[*feeds.History, str]:
         assert asset == "BTC" and tf == "1h" and count == 175 + 24
         assert minute * 60000 == start + feeds.DAY
         return tuple(
             replace(b, ts_event=start + (i - 175) * hour, ts_init=start + (i - 174) * hour, timeframe=tf)
             for i, b in enumerate(load_bars()[:201])
-        ), ()
+        ), (), "Binance"
 
     monkeypatch.setattr(feeds, "history", fixture)
     payload = {"start_date": "2024-03-03", "end_date": "2024-03-03", "timeframe": "1h"}
@@ -93,8 +93,8 @@ def test_perpetual_position_size_costs_and_margin(monkeypatch: pytest.MonkeyPatc
         for b in load_bars()[-900:]
     )
 
-    def fixture(asset: str, tf: str, count: int, minute: int) -> feeds.History:
-        return data, ()
+    def fixture(asset: str, tf: str, count: int, minute: int) -> tuple[*feeds.History, str]:
+        return data, (), "Binance"
 
     monkeypatch.setattr(feeds, "history", fixture)
     payload = {"asset": perp, "count": 725}
@@ -120,8 +120,8 @@ def test_perpetual_position_size_costs_and_margin(monkeypatch: pytest.MonkeyPatc
 def test_leveraged_gap_liquidation_marker(monkeypatch: pytest.MonkeyPatch) -> None:
     data = list(load_bars()[-900:])
 
-    def fixture(asset: str, tf: str, count: int, minute: int) -> feeds.History:
-        return tuple(data), ()
+    def fixture(asset: str, tf: str, count: int, minute: int) -> tuple[*feeds.History, str]:
+        return tuple(data), (), "Binance"
 
     monkeypatch.setattr(feeds, "history", fixture)
     payload = {"asset": perp, "count": 725, "leverage": 3}

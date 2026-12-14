@@ -151,7 +151,7 @@ function Workspace({catalog:base}:{catalog:Catalog}){
         <button className="control" onClick={()=>create(false)}>＋ 新增策略</button>
         <button className="control" aria-expanded={panel} onClick={()=>setPanel(!panel)}><Settings2 size={15}/>回測參數</button>
         {!portfolio&&<span className="ml-auto text-secondary" data-testid="actual-range">
-          {csv?'CSV 匯入':report?.offline?'離線快照':cryptoAsset(asset)?'Binance '+(perp?'永續':'現貨'):'Yahoo Finance'}
+          {csv?'CSV 匯入':report?.offline?'離線快照':cryptoAsset(asset)?'Binance '+(perp?'永續':'現貨'):report?.source||'Yahoo Finance'}
           {report && !cursor && <> · {dateOf(report.bars[0],tf)} 至 {dateOf(report.bars.at(-1)!,tf)} UTC · {frames[tf]} <b className={count&&report.bars.length<count?'text-warn':''}>{report.bars.length} 根{count&&report.bars.length<count?'（不足 '+count+' 根）':''}</b></>}
         </span>}
       </div>}

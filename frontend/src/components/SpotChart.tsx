@@ -206,7 +206,7 @@ export function SpotChart({ fitRange, live,tf,bars, palette, custom, view, setVi
           </button>
         </div>
       </div>
-      <div className="flex items-center flex-wrap gap-x-3 gap-y-1 text-secondary tabular px-4 py-2 text-xs">
+      <div className="flex items-center gap-x-3 whitespace-nowrap overflow-x-auto [scrollbar-width:none] text-secondary tabular px-4 py-2 text-xs">
         <strong className="text-primary">{dateOf(last,tf)}{tf!=='1d'?' UTC':''}{last===live?' · 未收盤':''}</strong>
         <span>開 {price.format(last.open)}</span><span>高 {price.format(last.high)}</span>
         <span>低 {price.format(last.low)}</span>

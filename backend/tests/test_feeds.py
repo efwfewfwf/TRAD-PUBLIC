@@ -61,9 +61,9 @@ def test_minute_count_and_causality(monkeypatch: pytest.MonkeyPatch) -> None:
         for i, b in enumerate(load_bars()[-850:])
     )
 
-    def fixture(asset: str, tf: str, count: int, minute: int) -> feeds.History:
+    def fixture(asset: str, tf: str, count: int, minute: int) -> tuple[*feeds.History, str]:
         assert asset == "BTC" and tf == "15m" and count == 675
-        return data, ()
+        return data, (), "Binance"
 
     monkeypatch.setattr(feeds, "history", fixture)
     c = TestClient(app)
