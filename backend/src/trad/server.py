@@ -381,11 +381,22 @@ def execute(settings: Settings) -> dict[str, Any]:
     levels = {"sma20", "ema20", "upper", "lower", "mid", "dcHigh", "dcLow", "hma", "st"}
     factors = build_causal_adjusted_frame(bars, dividends)["cum_adj_factor"].to_numpy()
     custom = []
+    # A Donchian study referenced by the rules shows only the referenced outputs, so the plotted
+    # line is the one the signal crosses (upper/lower include the current bar and never get crossed).
+    prog = settings.program
+    used = {x for r in prog.entry.rules + prog.exit.rules for x in (r.left, r.right)} if prog else set()
+    traded = {
+        s.alias for s in (prog.studies if prog else []) if s.name == "DONCHIAN"
+        and any(isinstance(u, str) and u.startswith(s.alias + ".") for u in used)
+    }
     for key, arr in arrays.items():
         if key.startswith("chart_"):
             continue
         overlay = result.evaluation.indicator_panes[key] == "overlay"
-        if key.endswith((".direction", ".er", ".breakout_high", ".breakout_low", ".bandwidth", ".pct_b")):
+        if key.split(".")[0] in traded:
+            if key not in used:
+                continue
+        elif key.endswith((".direction", ".er", ".breakout_high", ".breakout_low", ".bandwidth", ".pct_b")):
             continue
         if overlay:
             levels.add(key)
