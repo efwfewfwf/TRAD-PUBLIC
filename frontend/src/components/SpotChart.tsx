@@ -93,7 +93,7 @@ export function SpotChart({ fitRange, live,tf,bars, palette, custom, view, setVi
       },
       grid: { vertLines: { color: palette.gridVert }, horzLines: { color: palette.gridHorz } },
       rightPriceScale: { mode:scale, borderColor: palette.border, scaleMargins: { top: 0.09, bottom: view.volume ? 0.21 : 0.09 } },
-      timeScale: { timeVisible:tf!=='1d',secondsVisible:false,borderColor: palette.border, minBarSpacing: 0.1, fixLeftEdge: true },
+      timeScale: { timeVisible:tf!=='1d',secondsVisible:false,borderColor: palette.border, minBarSpacing: 0.04, fixLeftEdge: true, lockVisibleTimeRangeOnResize: fitRange },
       localization: { locale: 'zh-TW' },
     });
     api.current = chart;

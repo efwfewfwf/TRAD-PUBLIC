@@ -50,6 +50,19 @@ uv run --no-project --python 3.13 --with-requirements requirements.txt --with py
 
 ![會計總帳與複式分錄](docs/ledger.png)
 
+![投資組合與等權持有比較](docs/portfolio.png)
+
+## 從命令列掃描策略參數
+
+在專案根目錄執行下列指令，使用內附的 BTC 日線比較 102 組參數，並將結果寫入 `sweep.csv`。需先啟動過 Windows 啟動包或依下方開發步驟建立 Python 環境。
+
+```powershell
+$env:PYTHONPATH = "backend/src"
+.\backend\.venv\Scripts\python.exe -m trad.analytics.sweep BTC --out sweep.csv
+```
+
+可將 `BTC` 換成 `BTC ETH SPY` 或 `ALL`。掃描器以前 75% 的資料選擇參數，保留後 25% 檢查表現。若根據保留期間的結果反覆調整策略，就不能再把這段期間視為獨立驗證。
+
 ## 自訂指標與行情
 
 - 公式支援四則運算和 `sma`、`ema`、`rsi`、`atr`、`shift`。例如 `(ema(close, fast) - ema(close, slow)) / atr(14)` 搭配 `{"fast": 12, "slow": 26}`。Python 格式只解析單一 return 表達式，無法執行外部程式。掛載前會用不同長度的資料檢查先前的指標值是否一致。
