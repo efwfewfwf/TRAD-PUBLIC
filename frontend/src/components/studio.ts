@@ -29,6 +29,14 @@ export const tone = (n: number) => n > 0 ? 'text-up' : n < 0 ? 'text-down' : 'te
 export const defaults = { years: 3, volatility: 20, stop: 2.5, take_profit: null as number | null,
   capital: 100000, cap: 95, leverage: 1, fee_bps: 10, slip_bps: 5, cooldown: 1 };
 export type Settings = typeof defaults;
+export function assetChange(asset:string,next:string,tf:string,settings:Settings){
+  const group=market(next);
+  return {
+    asset:next,csv:null,tf:tf==='4h'&&!cryptoAsset(next)?'1h':tf,
+    settings:{...settings,leverage:group==='永續合約'?settings.leverage:1,
+      capital:market(asset)===group?settings.capital:group==='台股'?1000000:100000},
+  };
+}
 interface Trade {
   id: string; return_on_capital:number; entry: number; exit: number; buy: string; sell: string; qty: string; net: string;
   leverage:number; margin:string; funding:string; cost: string; mae: string; mfe: string; r: string; equity: string; reason: string; held: number; regime: string;

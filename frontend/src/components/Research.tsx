@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { ArrowUpRight, Download, Play, Plus, Radar, RefreshCw, ShieldCheck, SlidersHorizontal, X } from 'lucide-react';
+import { ArrowUpRight, Download, Play, Plus, RefreshCw, X } from 'lucide-react';
 import { csv as saveCsv } from './download';
 import { cryptoAsset, frames, market, pct, request, symbol, tone,
   type Program, type Settings } from './studio';
@@ -77,10 +77,11 @@ function signalText(row:Signal){
   return '等待條件';
 }
 type Scan=Record<string,Signal|string>;
-function Watchlist({session,open}:{session:Session;open:(asset:string,tf:string)=>void}){
-  const {asset,program}=session;
+function Watchlist({session,open,active,asset}:{session:Session;active:boolean;asset:string;open:(asset:string,tf:string)=>void}){
+  const {program}=session;
   const [list,setList]=useState(()=>readList(asset));
-  const [tf,setTf]=useState(session.tf);
+  const [customTf,setTf]=useState<string>();
+  const tf=customTf??session.tf;
   const [auto,setAuto]=useState(false);
   const [filter,setFilter]=useState('all');
   const [rows,setRows]=useState<Scan>({});
@@ -89,9 +90,10 @@ function Watchlist({session,open}:{session:Session;open:(asset:string,tf:string)
   const [revision,refresh]=useState(0);
   const [events,setEvents]=useState<string[]>([]);
   const last=useRef<Record<string,number>>({});
-  useEffect(()=>{try{localStorage.setItem(watchKey,JSON.stringify(list))}catch{/* Session-only list */}},[list]);
+  useEffect(()=>{if(!active)return;try{localStorage.setItem(watchKey,JSON.stringify(list))}catch{/* Session-only list */}},[list,active]);
   useEffect(()=>{last.current={};setEvents([]);setRows({})},[program,tf]);
   useEffect(()=>{
+    if(!active)return;
     const ctl=new AbortController();
     let timer:number;
     async function scan(){
@@ -119,7 +121,7 @@ function Watchlist({session,open}:{session:Session;open:(asset:string,tf:string)
     }
     const first=window.setTimeout(scan,90);
     return ()=>{ctl.abort();clearTimeout(first);clearTimeout(timer)};
-  },[list,program,tf,auto,revision]);
+  },[active,list,program,tf,auto,revision]);
   const detail=rows[selected];
   const visible=list.filter(key=>{
     const row=rows[key];
@@ -129,9 +131,10 @@ function Watchlist({session,open}:{session:Session;open:(asset:string,tf:string)
     <div className="row research-actions">
       <button className="control" disabled={list.includes(asset)||list.length>=12}
         onClick={()=>setList([...list,asset])}><Plus size={15}/>{symbol(asset)} {list.includes(asset)?'已加入':'加入自選'}</button>
-      <select aria-label="雷達週期" value={tf} onChange={e=>setTf(e.target.value)}>
+      <select aria-label="雷達週期" value={tf} onChange={e=>setTf(e.target.value===session.tf?undefined:e.target.value)}>
         {Object.entries(frames).map(([k,v])=><option value={k} key={k}>{v}</option>)}
       </select>
+      {customTf&&<button className="control" onClick={()=>setTf(undefined)}>跟隨回測週期</button>}
       <select aria-label="訊號篩選" value={filter} onChange={e=>setFilter(e.target.value)}>
         <option value="all">全部訊號</option><option value="entry">進場成立</option><option value="exit">出場成立</option>
       </select>
@@ -294,16 +297,16 @@ function Analysis({session,tool}:{session:Session;tool:'walk'|'risk'}){
   </div>;
 }
 
-export function Research({session,tool,change,open}:{session:Session;tool:Tool;change:(tool:Tool)=>void;open:(asset:string,tf:string)=>void}){
-  return <div className="research space-y-3">
-    <div className="row">
-      <h2>量化研究</h2>
-      <div className="row paper-modes">
-        <button className="control" aria-pressed={tool==='radar'} onClick={()=>change('radar')}><Radar size={16}/>訊號雷達</button>
-        <button className="control" aria-pressed={tool==='walk'} onClick={()=>change('walk')}><SlidersHorizontal size={16}/>分段驗證</button>
-        <button className="control" aria-pressed={tool==='risk'} onClick={()=>change('risk')}><ShieldCheck size={16}/>風險情境</button>
-      </div>
+export function Research({session,tool,candidate,open}:{
+  session:Session;tool:Tool|null;candidate:string;open:(asset:string,tf:string)=>void;
+}){
+  const [visited,setVisited]=useState(false);
+  useEffect(()=>{if(tool==='radar')setVisited(true)},[tool]);
+  return <div className="research" hidden={!tool}>
+    <div hidden={tool!=='radar'}>
+      {(visited||tool==='radar')&&<Watchlist active={tool==='radar'} session={session} asset={candidate} open={open}/>}
     </div>
-    {tool==='radar'?<Watchlist session={session} open={open}/>:<Analysis key={tool} session={session} tool={tool}/>}
+    <div hidden={tool!=='walk'}><Analysis session={session} tool="walk"/></div>
+    <div hidden={tool!=='risk'}><Analysis session={session} tool="risk"/></div>
   </div>;
 }

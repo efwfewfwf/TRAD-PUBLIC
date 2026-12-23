@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ColorType, createChart, LineSeries, PriceScaleMode, type UTCTimestamp } from 'lightweight-charts';
-import { X } from 'lucide-react';
+import { ArrowUpRight, X } from 'lucide-react';
 import type { ChartPalette } from '../theme/chartTheme';
 import { csv } from './download';
 import { MarketPicker } from './MarketPicker';
@@ -72,10 +72,10 @@ function Correlations({report}:{report:PortfolioReport}){
   </section>;
 }
 
-export function Portfolio({ catalog, asset, program, settings, tf, count, dates, palette, switchMarket }: {
+export function Portfolio({ catalog, asset, program, settings, tf, count, dates, palette, switchMarket, openChart }: {
   catalog: Catalog; asset: string; program: Program; settings: Settings; tf: string; count: number | null;
   dates: { start_date: string; end_date: string } | null;
-  palette: ChartPalette; switchMarket: (asset: string) => void;
+  palette: ChartPalette; switchMarket: (asset: string) => void; openChart: (asset: string) => void;
 }) {
   const group = market(asset);
   const key='trad.portfolio.'+group;
@@ -170,7 +170,10 @@ export function Portfolio({ catalog, asset, program, settings, tf, count, dates,
           <div className="overflow-auto mt-3"><table className="w-full whitespace-nowrap text-xs tabular">
             <thead><tr>{['標的', '起始', 'Sharpe', '淨報酬', '買入持有', '最大回撤', '交易數'].map(h => <th key={h}>{h}</th>)}</tr></thead>
             <tbody>{report.assets.map(a => <tr key={a.asset}>
-              <td><b>{a.symbol}</b>{a.offline ? ' · 快照' : ''}</td><td>{date(a.start)}</td><td>{number(a.sharpe)}</td>
+              <td><button className="inline-flex items-center gap-1 text-accent font-semibold hover:underline"
+                aria-label={'復盤 '+a.symbol} onClick={()=>openChart(a.asset)}>
+                {a.symbol}<ArrowUpRight size={14}/>
+              </button>{a.offline ? ' · 快照' : ''}</td><td>{date(a.start)}</td><td>{number(a.sharpe)}</td>
               <td className={tone(a.net)}>{pct(a.net)}</td><td className={tone(a.benchmark)}>{pct(a.benchmark)}</td>
               <td className="text-down">{pct(-Math.abs(a.drawdown))}</td><td>{a.trades}</td></tr>)}</tbody>
           </table></div>

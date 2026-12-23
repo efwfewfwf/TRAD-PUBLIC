@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, ShieldCheck, CheckCircle2, Circle, Clock3, Download, Volume2, VolumeX, FastForward, Info, ListOrdered, Pause, Play,
   RotateCcw, Settings2, SkipForward, StepForward } from 'lucide-react';
 import { AreaSeries, CandlestickSeries, ColorType, createChart, createSeriesMarkers,
@@ -7,7 +7,7 @@ import type { ChartPalette } from '../theme/chartTheme';
 import { MarketPicker, useQuote } from './MarketPicker';
 import { csv } from './download';
 import { Parameters } from './Review';
-import { cryptoAsset, currency, frames, market, number, pct, request, tone,
+import { assetChange, cryptoAsset, currency, frames, market, number, pct, request, symbol, tone,
   type Catalog, type Group, type Program, type Settings } from './studio';
 
 type Mode = 'live' | 'replay';
@@ -26,6 +26,7 @@ interface Account extends Signals {
 }
 type Status = {account:Account|null; warning:string; checked:number};
 type Initial = {asset:string; tf:string; index:number; program:Program; settings:Settings};
+export type PaperPlans=Partial<Record<Mode,Initial>>;
 const ops:Record<string,string>={GT:'>',LT:'<',GTE:'≥',LTE:'≤',EQ:'=',CROSS_ABOVE:'上穿',CROSS_BELOW:'下穿'};
 const reasons:Record<string,string>={SIGNAL_ENTRY:'策略進場',SIGNAL_EXIT:'策略出場',STOP_LOSS:'停損',
   TAKE_PROFIT:'停利',KILL_SWITCH:'熔斷',LIQUIDATION:'強制平倉',TRAILING_STOP:'移動停損'};
@@ -264,17 +265,24 @@ function Monitor({data,active,warning,palette}:{data:Account;active:boolean;warn
   </>;
 }
 
-export function PaperTrading({catalog,initial,palette}:{
-  catalog:Catalog;initial:Initial;palette:ChartPalette;
+export function PaperTrading({catalog,initial,palette,replay,setReplay,plans,setPlans,backtest}:{
+  catalog:Catalog;initial:Initial&{csv:string|null};palette:ChartPalette;
+  replay:boolean;setReplay:(replay:boolean)=>void;plans:PaperPlans;setPlans:(plans:PaperPlans)=>void;backtest:(plan:Initial)=>void;
 }){
   const [status,setStatus]=useState<Status>();
   const [offline,setOffline]=useState('');
-  const [mode,setMode]=useState<Mode>('live');
-  const [asset,setAsset]=useState(initial.asset);
-  const [settings,setSettings]=useState(initial.settings);
-  const [tf,setTf]=useState(initial.tf);
-  const [index,setIndex]=useState(initial.index);
-  const [program,setProgram]=useState(initial.program);
+  const mode:Mode=replay?'replay':'live';
+  const fallback=replay&&!catalog.snapshot_assets.includes(initial.asset);
+  const inherited=useMemo(()=>{
+    const {asset,tf,settings,index,program}=initial;
+    const selected=fallback?assetChange(asset,'BTC','1d',settings):{asset,settings};
+    return {asset:selected.asset,settings:selected.settings,tf:replay?'1d':tf,index,program};
+  },[initial,replay,fallback]);
+  const plan=plans[mode]??inherited;
+  const {asset,settings,tf,index,program}=plan;
+  function customize(patch:Partial<Initial>){
+    setPlans({...plans,[mode]:{...plan,...patch}});setError('');
+  }
   const [panel,setPanel]=useState(false);
   const [confirm,setConfirm]=useState(false);
   const [busy,setBusy]=useState(false);
@@ -285,7 +293,6 @@ export function PaperTrading({catalog,initial,palette}:{
   const account=status?.account;
   const sound=useFillSound(account);
   const ready=status?.account===null;
-  const replay=mode==='replay';
   const activeMode=account?.mode??mode;
   const data=account??preview;
 
@@ -320,19 +327,12 @@ export function PaperTrading({catalog,initial,palette}:{
   },[ready,mode,asset,tf,program,settings,retry]);
 
   function choose(next:string){
-    const nextMarket=market(next);
-    setSettings({...settings,leverage:nextMarket==='永續合約'?settings.leverage:1,
-      capital:market(asset)===nextMarket?settings.capital:nextMarket==='台股'?1000000:100000});
-    if(!cryptoAsset(next)&&tf==='4h')setTf('1h');
-    setAsset(next);setError('');
+    const {asset:nextAsset,tf:nextTf,settings:nextSettings}=assetChange(asset,next,tf,settings);
+    customize({asset:nextAsset,tf:nextTf,settings:nextSettings});
   }
   function switchMode(next:Mode){
     if(next===mode)return;
-    if(next==='replay'){
-      if(!catalog.snapshot_assets.includes(asset))choose('BTC');
-      setTf('1d');
-    }
-    setPanel(false);setMode(next);setError('');
+    setPanel(false);setReplay(next==='replay');setError('');
   }
   async function send(action:'start'|'reset'|'pause'|'resume'|'step',steps=1){
     if(busy)return;
@@ -374,7 +374,7 @@ export function PaperTrading({catalog,initial,palette}:{
     </div>
     <div className="paper-note" role="note">
       <Info size={16}/><span><b>僅使用虛擬資金</b>，不連接交易帳戶，不會實際下單或扣款。
-      {activeMode==='replay'?' 使用內附日線，按步驟推進，與即時行情分開。':
+      {activeMode==='replay'?' 每次推進都會更新帳戶並保存進度。':
         ' 啟動後依已收盤 K 棒自動判斷。訊號最快在下一根開盤模擬成交，該根收盤後入帳。'}</span>
     </div>
     {confirm&&account&&<div role="alert" className="row block-panel">
@@ -383,26 +383,39 @@ export function PaperTrading({catalog,initial,palette}:{
       <button className="control primary" onClick={()=>send('reset')}>確認重設</button>
     </div>}
     {ready&&<>
+      <div className="row paper-source">
+        <span>{plans[mode]?'此模式使用自訂設定':'沿用回測策略與參數'}</span>
+        {plans[mode]&&<>
+          <button className="control" disabled={busy||panel}
+            onClick={()=>{setPlans({...plans,[mode]:undefined});setError('')}}>重新帶入回測設定</button>
+          {!initial.csv&&<button className="control" disabled={busy||panel} onClick={()=>backtest(plan)}>
+            回測這組設定
+          </button>}
+        </>}
+        {!plans[mode]&&fallback&&<span className="text-warn">{symbol(initial.asset)} 沒有內附日線，已預選 BTC，可在下方更換。</span>}
+        <span className="text-secondary">{initial.csv?'不匯入 CSV 或回測持倉。':''}{replay?'使用內附日線，最多 365 根，與圖表的重播區間分開。':'啟動後固定帳戶設定，回測調整不會影響持倉。'}</span>
+      </div>
       <fieldset disabled={busy||panel} className="row paper-tools min-w-0">
         {replay?<select aria-label="試跑標的" value={asset} onChange={e=>choose(e.target.value)}>
           {catalog.snapshot_assets.map(k=><option key={k} value={k}>{k} · {catalog.assets[k]}</option>)}
         </select>:<MarketPicker asset={asset} assets={catalog.assets} choose={choose}/>}
-        <select aria-label="模擬週期" value={tf} disabled={replay} onChange={e=>setTf(e.target.value)}>
+        <select aria-label="模擬週期" value={tf} disabled={replay} onChange={e=>customize({tf:e.target.value})}>
           {Object.entries(frames).filter(([k])=>k!=='4h'||cryptoAsset(asset)).map(([k,v])=><option value={k} key={k}>{v}</option>)}
         </select>
         <select className="paper-program" aria-label="模擬策略" value={index} onChange={e=>{
-          const i=Number(e.target.value);setIndex(i);setProgram(catalog.programs[i]);
+          const i=Number(e.target.value);customize({index:i,program:catalog.programs[i]});
         }}>
-          {catalog.programs.map((p,i)=><option value={i} key={i}>{p.title}{i===index&&JSON.stringify(p)!==JSON.stringify(program)?'（已調整）':''}</option>)}
+          {catalog.programs.map((p,i)=><option value={i} key={i}>{i===index?program.title:p.title}{i===index&&JSON.stringify(p)!==JSON.stringify(program)?'（已調整）':''}</option>)}
         </select>
         <button className="control" onClick={()=>setPanel(true)}><Settings2 size={15}/>模擬參數</button>
         <span className="ml-auto text-secondary">本金 {number(settings.capital,0)} {currency(asset)}</span>
       </fieldset>
-      {panel&&<Parameters paper asset={asset} settings={settings} apply={s=>{setSettings(s);setPanel(false)}} close={()=>setPanel(false)}/>}
+      {panel&&<Parameters paper asset={asset} settings={settings} apply={s=>{customize({settings:s});setPanel(false)}} close={()=>setPanel(false)}/>}
     </>}
     {account&&<div className="row paper-run">
       <strong>{market(account.settings.asset)} · {account.symbol} · {frames[account.settings.timeframe]}</strong>
       <span>{account.settings.program.title}</span>
+      <span className="text-secondary">帳戶設定已固定 · 回測變更不會套用</span>
       <span className="ml-auto">{account.mode==='replay'?'已試跑 '+account.count+' 根 · 剩餘 '+account.remaining+' 根':
         '啟動於 '+stamp(account.created)+' UTC · 已更新 '+account.count+' 根'}</span>
     </div>}

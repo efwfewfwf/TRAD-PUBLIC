@@ -3,8 +3,8 @@ import { useState } from 'react';
 import { ListOrdered, X } from 'lucide-react';
 import { number, pct, tone, currency, market, defaults, type Report, type Settings } from './studio';
 
-export function Parameters({asset,settings,apply,close,paper=false}:{
-  asset:string;settings:Settings;apply:(value:Settings)=>void;close:()=>void;paper?:boolean;
+export function Parameters({asset,settings,apply,close,paper=false,research=false}:{
+  asset:string;settings:Settings;apply:(value:Settings)=>void;close:()=>void;paper?:boolean;research?:boolean;
 }) {
   const [draft,setDraft]=useState(settings);
   const fields=[
@@ -43,7 +43,7 @@ export function Parameters({asset,settings,apply,close,paper=false}:{
     <div className="row justify-between mt-3"><p>1 bps = 0.01%。{market(asset)==='台股'?'零股，手續費 0.1425% 打六折，最低 20 元。賣出稅依股票或 ETF 計算。':
       market(asset)==='美股'?'整股，每股 0.005 美元，最低 1 美元，另計賣出費用。':'手續費最低 10 bps，滑點另計成交量衝擊。'}</p>
       <div className="row"><button type="button" className="control" onClick={()=>setDraft(defaults)}>恢復預設</button>
-        <button className="control primary">{paper?'套用參數':'套用並回測'}</button></div></div>
+        <button className="control primary">{paper||research?'套用參數':'套用並回測'}</button></div></div>
   </form>;
 }
 

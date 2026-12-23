@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronLeft, ChevronRight, Play, X } from 'lucide-react';
+import { CalendarDays, ChevronLeft, ChevronRight, Play, X } from 'lucide-react';
 import { cryptoAsset, frames } from './studio';
 
 export type Dates = { start_date: string; end_date: string };
@@ -16,6 +16,7 @@ function shiftWindow(dates: Dates, step: number): Dates {
 export function BacktestWindow({ asset, csv, tf, count, dates, years, apply, research }:
   WindowSettings & { asset: string; csv: boolean; years: number; research?:boolean;
     apply: (window: WindowSettings, years: number) => void }) {
+  const [expanded, setExpanded] = useState(false);
   const [amount, setAmount] = useState(count?.toString() ?? '');
   const [start, setStart] = useState(dates?.start_date ?? '');
   const [end, setEnd] = useState(dates?.end_date ?? '');
@@ -31,7 +32,7 @@ export function BacktestWindow({ asset, csv, tf, count, dates, years, apply, res
     apply({ tf, count: nextCount, dates: null }, nextYears);
   }
 
-  return <form className="row backtest-window" aria-label="回測區間" onSubmit={e => {
+  return <form className={'row backtest-window'+(expanded?' expanded':'')} aria-label="回測區間" onSubmit={e => {
     e.preventDefault();
     if (custom) apply({ tf, count: null, dates: { start_date: start, end_date: end } }, years);
     else apply({ tf, count: validCount ? +amount : null, dates: null }, years);
@@ -40,8 +41,12 @@ export function BacktestWindow({ asset, csv, tf, count, dates, years, apply, res
       <select aria-label="K 線週期" disabled={csv} value={tf} onChange={e => {
         const next = e.target.value;
         if (custom) {
-          if (e.currentTarget.form?.reportValidity()) {
+          if (e.currentTarget.form?.checkValidity()) {
             apply({ tf: next, dates: {start_date: start, end_date: end}, count: null }, years);
+          } else {
+            setExpanded(true);
+            const form=e.currentTarget.form;
+            requestAnimationFrame(()=>form?.reportValidity());
           }
         } else apply({ tf: next, dates: null, count: validCount ? +amount : 500 }, years);
       }}>
@@ -50,6 +55,9 @@ export function BacktestWindow({ asset, csv, tf, count, dates, years, apply, res
       </select>
       {tf === '1d' && [1, 3, 5].map(y => <button type="button" className="control" key={y}
         aria-pressed={!dates && !count && y === years} onClick={() => reset(y)}>{y} 年</button>)}
+      <button type="button" className="control range-toggle" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>
+        <CalendarDays size={14}/>{expanded?'收合':dirty?'區間待套用':count?count+' 根':dates?'指定日期':'自訂區間'}
+      </button>
     </div>
     <div className="row">
       <input aria-label="回測 K 棒根數" placeholder="根數" type="number" min="20" max="3000" step="1"
