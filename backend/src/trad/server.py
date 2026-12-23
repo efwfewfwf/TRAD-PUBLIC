@@ -1,37 +1,35 @@
 """Local multi-market backtesting service."""
 
+import logging
 import math
+import threading
 from collections import defaultdict
-from dataclasses import asdict, replace
-from datetime import date
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from trad.analytics.metrics import QuantMetricsReport, compute_quant_metrics
 from trad.analytics.portfolio import combine
+from trad.analytics.research import Parameter, radar, scenarios, walk_forward
 from trad.api.csrf import CrossSiteWriteGuard
 from trad.api.heavy import HeavyWorkLimiter
 from trad.data import feeds
 from trad.data.adjuster import build_causal_adjusted_frame
 from trad.data.quotes import ASSETS, instrument, snapshot, uploaded_csv
 from trad.domain.annualization import annual_bars
-from trad.domain.models import Bar, CorporateAction, CostProfile, Instrument
+from trad.domain.models import Bar, CorporateAction, Instrument
 from trad.domain.types import D, MarketType, timeframe_to_ms
 from trad.engine.backtester import BacktestResult, exposure_summary, run_backtest
 from trad.indicators.expression import certify
-from trad.strategy.dsl import (
-    ConditionLeaf,
-    IndicatorInstance,
-    PositionSizingConfig,
-    RiskExitConfig,
-    RuleGroup,
-    StrategyConfig,
-)
+from trad.paper import Command, Desk, Mode, Setup, describe, prepare
+from trad.settings import Settings
 from trad.strategy.program import NEW_PROGRAMS, PROGRAMS, SPECS, Formula, Program
 
 SERIES = {
@@ -59,115 +57,36 @@ SERIES = {
 }
 
 
-class Settings(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    asset: str = "BTC"
-    online: bool = False
-    timeframe: feeds.Interval = "1d"
-    count: int | None = Field(default=None, ge=20, le=3000)
-    start_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
-    end_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
-    leverage: int = Field(default=1, ge=1, le=20)
-    program: Program | None = None
-    csv: str | None = Field(default=None, max_length=1000000)
-    years: Literal[1, 3, 5] = 3
-    period: int = Field(default=150, ge=50, le=300)
-    slope: int = Field(default=20, ge=5, le=60)
-    volatility: int = Field(default=20, ge=5, le=25)
-    stop: float = Field(default=2.5, ge=1, le=5)
-
-    average: Literal["SMA", "EMA"] = "SMA"
-    rsi_min: int | None = Field(default=None, ge=1, le=99)
-    take_profit: float | None = Field(default=None, ge=1, le=15)
-    cooldown: int = Field(default=1, ge=1, le=60)
-    capital: int = Field(default=100000, ge=100, le=10000000)
-    cap: int = Field(default=95, ge=1, le=95)
-    fee_bps: int = Field(default=10, ge=10, le=100)
-    slip_bps: int = Field(default=5, ge=5, le=100)
-
-    def date_window(self, clock: int) -> tuple[int, int] | None:
-        if self.start_date is None and self.end_date is None:
-            return None
-        if not self.start_date or not self.end_date:
-            raise ValueError("請同時填入回測起日和迄日。")
-        if self.count is not None:
-            raise ValueError("回測區間請擇一使用日期或根數。")
-        epoch = date(1970, 1, 1)
-        try:
-            first = (date.fromisoformat(self.start_date) - epoch).days
-            last = (date.fromisoformat(self.end_date) - epoch).days
-        except ValueError as exc:
-            raise ValueError("請輸入有效的日期。") from exc
-        if first > last:
-            raise ValueError("回測起日不可晚於迄日。")
-        if last > clock // feeds.DAY:
-            raise ValueError("回測迄日不可晚於今天（UTC）。")
-        return first * feeds.DAY, min(clock, (last + 1) * feeds.DAY)
-
-    def strategy(self) -> StrategyConfig:
-        ma = "trend.value"
-        earlier = f"lag({self.slope}, {ma})"
-        entry = [
-            ConditionLeaf(left="close", op="GT", right_ref=ma),
-            ConditionLeaf(left=ma, op="GT", right_ref=earlier),
-        ]
-        if self.rsi_min is not None:
-            entry.append(ConditionLeaf(left="chart_strength.value", op="GTE", right_value=self.rsi_min))
-        indicators = [IndicatorInstance(alias="trend", name=self.average, params={"period": self.period})]
-        entry_group = RuleGroup(conditions=entry)
-        exit_group = RuleGroup(
-            conditions=[
-                ConditionLeaf(left="close", op="LT", right_ref=ma),
-                ConditionLeaf(left=ma, op="LTE", right_ref=earlier),
-            ]
-        )
-        warmup = self.period + self.slope + 5
-        if self.program:
-            indicators, entry_group, exit_group, warmup = self.program.compile()
-        chart = [
-            IndicatorInstance(alias="simple", name="SMA", params={"period": 20}),
-            IndicatorInstance(alias="exponential", name="EMA", params={"period": 20}),
-            IndicatorInstance(alias="bands", name="BOLLINGER", params={"period": 20, "num_std": 2}),
-            IndicatorInstance(alias="strength", name="RSI", params={"period": 14}),
-            IndicatorInstance(alias="momentum", name="MACD", params={"fast": 12, "slow": 26, "signal": 9}),
-            IndicatorInstance(alias="stoch", name="KDJ", params={"period": 9, "m1": 3, "m2": 3}),
-            IndicatorInstance(alias="atr", name="ATR"),
-            IndicatorInstance(alias="adx", name="ADX"),
-            IndicatorInstance(alias="cci", name="CCI"),
-            IndicatorInstance(alias="mfi", name="MFI"),
-            IndicatorInstance(alias="will", name="WILLIAMS_R"),
-            IndicatorInstance(alias="dc", name="DONCHIAN"),
-            IndicatorInstance(alias="hma", name="HMA", params={"period": 20}),
-            IndicatorInstance(alias="st", name="SUPERTREND"),
-        ]
-        for item in chart:
-            item.alias = "chart_" + item.alias
-        return StrategyConfig(
-            strategy_id="daily",
-            name=self.program.title if self.program else "長期均線趨勢",
-            recommended_timeframes=[self.timeframe],
-            indicators=indicators + chart,
-            entry_long=entry_group,
-            exit_long=exit_group,
-            warmup_bars=warmup,
-            position_sizing=PositionSizingConfig(
-                method="VOLATILITY_TARGET",
-                fraction=self.cap / 100,
-                target_annual_vol=self.volatility / 100,
-                atr_period=20,
-            ),
-            risk_exits=RiskExitConfig(
-                atr_stop_mult=self.stop, atr_take_profit_mult=self.take_profit, cooldown_bars=self.cooldown
-            ),
-        )
-
-
 def load_bars() -> tuple[Bar, ...]:
     return snapshot("BTC")[0]
 
 
-app = FastAPI(title="TRAD PUBLIC", openapi_url=None)
-app.add_middleware(HeavyWorkLimiter, limit=2, max_waiting=2, prefixes=("/api/backtest", "/api/portfolio"))
+desk = Desk(Path(__file__).resolve().parents[2] / ".paper" / "account.json")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+    stop = threading.Event()
+
+    def monitor() -> None:
+        while not stop.wait(4):
+            try:
+                desk.sync()
+            except Exception:
+                logging.exception("Paper simulation update failed")
+
+    threading.Thread(target=monitor, daemon=True, name="paper-clock").start()
+    try:
+        yield
+    finally:
+        stop.set()
+
+
+app = FastAPI(title="TRAD PUBLIC", openapi_url=None, lifespan=lifespan)
+app.add_middleware(
+    HeavyWorkLimiter, limit=2, max_waiting=2,
+    prefixes=("/api/backtest", "/api/portfolio", "/api/paper/start", "/api/paper/preview", "/api/research"),
+)
 app.add_middleware(CrossSiteWriteGuard, allowed_origins=[])
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 
@@ -176,6 +95,7 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost
 def catalog() -> dict[str, Any]:
     return {
         "assets": ASSETS,
+        "snapshot_assets": list(ASSETS),
         "programs": PROGRAMS,
         "new_titles": [program.title for program in NEW_PROGRAMS],
         "specs": SPECS,
@@ -207,6 +127,48 @@ def validate_program(program: Program) -> Program:
         return program
     except (ValueError, ArithmeticError, TypeError) as exc:
         raise HTTPException(422, detail=str(exc)) from exc
+
+
+@app.get("/api/paper")
+def paper_status() -> dict[str, Any]:
+    try:
+        return desk.read()
+    except (ValueError, OSError, ArithmeticError, KeyError, TypeError) as exc:
+        raise HTTPException(503, detail="無法讀取本機模擬帳戶，請檢查帳戶檔。") from exc
+
+
+@app.post("/api/paper/preview")
+def paper_preview(settings: Setup, mode: Mode) -> dict[str, Any]:
+    if settings.program is None:
+        raise HTTPException(422, detail="請選擇策略。")
+    validate_program(settings.program)
+    try:
+        return describe(prepare(settings, mode))
+    except (ValueError, ArithmeticError, SyntaxError, KeyError, IndexError, TypeError) as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+
+
+@app.post("/api/paper/start")
+def paper_start(settings: Setup, mode: Mode) -> dict[str, Any]:
+    if settings.program is None:
+        raise HTTPException(422, detail="請選擇策略。")
+    validate_program(settings.program)
+    try:
+        return desk.start(settings, mode)
+    except (ValueError, ArithmeticError, SyntaxError, KeyError, IndexError, TypeError) as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(503, detail="無法儲存模擬帳戶，請檢查資料夾權限。") from exc
+
+
+@app.post("/api/paper/control")
+def paper_control(cmd: Command) -> dict[str, Any]:
+    try:
+        return desk.control(cmd)
+    except (ValueError, ArithmeticError, KeyError, TypeError, IndexError) as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(503, detail="無法更新本機模擬帳戶。") from exc
 
 
 @app.post("/api/formula")
@@ -323,21 +285,11 @@ def simulate(settings: Settings) -> Run:
             start = next(i for i, b in enumerate(history) if b.ts_event > cutoff)
             bars = history[max(0, start - cfg.warmup_bars) :]
     dividends = tuple(a for a in dividends if bars[0].ts_event < a.ex_ts <= bars[-1].ts_event)
-    costs = CostProfile.for_market(inst.market, is_etf=inst.is_etf)
-    if crypto:
-        fee = D(settings.fee_bps) / D("10000")
-        costs = replace(
-            costs,
-            maker_fee_rate=fee,
-            taker_fee_rate=fee,
-            max_leverage=D(settings.leverage),
-            isolated_leverage="MAX",
-        )
     result = run_backtest(
         bars,
         cfg,
         initial_capital=D(settings.capital),
-        cost_profile=replace(costs, slippage_bps=D(settings.slip_bps)),
+        cost_profile=settings.costs(inst),
         instrument=inst,
         actions=dividends,
     )
@@ -487,6 +439,35 @@ def execute(settings: Settings) -> dict[str, Any]:
         "gate": report.gatekeeper.status,
         "reasons": report.gatekeeper.failed_reasons,
     }
+
+
+class ResearchSettings(Settings):
+    tool: Literal["radar", "risk", "walk"]
+    parameter: Parameter = "stop"
+    horizon: Literal[20, 60, 120, 250] = 60
+    block: Literal[1, 5, 10, 20] = 5
+
+
+@app.post("/api/research")
+def research(settings: ResearchSettings) -> dict[str, Any]:
+    try:
+        if settings.tool == "radar":
+            settings = settings.model_copy(update={"csv": None, "start_date": None, "end_date": None,
+                                                   "count": 96})
+        run = simulate(settings)
+        if settings.tool == "radar":
+            analysis = radar(run.result)
+        elif settings.tool == "risk":
+            analysis = scenarios(run.result, settings.horizon, settings.block)
+        else:
+            analysis = walk_forward(run.result, settings, settings.parameter, run.inst, run.dividends)
+        return {
+            **analysis, "source": "CSV" if settings.csv else "離線快照" if run.offline else run.source,
+            "offline": run.offline, "start": run.bars[run.result.active_start_index].ts_event,
+            "end": run.bars[-1].ts_event, "notices": run.notices,
+        }
+    except (SyntaxError, ValueError, TypeError, ArithmeticError, KeyError, IndexError) as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
 
 
 class PortfolioSettings(Settings):

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ColorType, createChart, LineSeries, PriceScaleMode, type UTCTimestamp } from 'lightweight-charts';
 import { X } from 'lucide-react';
 import type { ChartPalette } from '../theme/chartTheme';
+import { csv } from './download';
 import { MarketPicker } from './MarketPicker';
 import { frames, market, number, pct, request, symbol, tone, type Catalog, type Program, type Settings } from './studio';
 
@@ -12,7 +13,9 @@ const starters: Record<string, string[]> = {
   '美股': ['SPY', 'QQQ', 'AAPL', 'MSFT', 'NVDA', 'TSLA'],
 };
 interface Stats { sharpe: number; cagr: number; vol: number; drawdown: number; total: number }
+type Matrix={observations:number; cells:(number|null)[][]};
 interface PortfolioReport {
+  strategy_matrix:Matrix; benchmark_matrix:Matrix;
   times: number[]; equity: number[]; benchmark: number[]; start: number; offline: boolean; currency: string;
   strategy_stats: Stats; benchmark_stats: Stats; corr: number; benchmark_corr: number;
   years: { year: number; ret: number; bh: number }[];
@@ -46,13 +49,44 @@ function EquityChart({ r, palette, tf }: { r: PortfolioReport; palette: ChartPal
   return <div className="chart-shell portfolio-chart" ref={box} aria-label="組合資產曲線（對數座標）"/>;
 }
 
+function Correlations({report}:{report:PortfolioReport}){
+  const [hold,setHold]=useState(false);
+  const data=hold?report.benchmark_matrix:report.strategy_matrix;
+  const labels=report.assets.map(a=>a.symbol);
+  return <section className="block-panel">
+    <div className="row">
+      <h3>報酬相關矩陣</h3>
+      <button className="control" aria-pressed={!hold} onClick={()=>setHold(false)}>策略報酬</button>
+      <button className="control" aria-pressed={hold} onClick={()=>setHold(true)}>持有報酬</button>
+      <button className="control ml-auto" onClick={()=>csv(hold?'hold-correlation':'strategy-correlation',[
+        ['標的',...labels],...data.cells.map((row,i)=>[labels[i],...row.map(x=>x??'')])])}>匯出矩陣 CSV</button>
+    </div>
+    <p>使用全部標的共同的 {data.observations} 期報酬。藍色接近 +1，橘色接近 −1，數值越靠近 0 表示線性相關越弱。少於 3 期或報酬無變化時顯示「—」。</p>
+    <div className="overflow-auto mt-3"><table className="w-full whitespace-nowrap text-xs matrix" aria-label="報酬相關矩陣">
+      <thead><tr><th>標的</th>{labels.map(name=><th key={name}>{name}</th>)}</tr></thead>
+      <tbody>{data.cells.map((row,i)=><tr key={i}><th>{labels[i]}</th>
+        {row.map((v,j)=><td key={j} style={{background:v===null?'':i===j?'var(--bg-elevated)':
+          'rgba('+(v>0?'72,113,240,':'244,134,30,')+Math.abs(v)*.48+')'}}>{v===null?'—':number(v)}</td>)}
+      </tr>)}</tbody>
+    </table></div>
+  </section>;
+}
+
 export function Portfolio({ catalog, asset, program, settings, tf, count, dates, palette, switchMarket }: {
   catalog: Catalog; asset: string; program: Program; settings: Settings; tf: string; count: number | null;
   dates: { start_date: string; end_date: string } | null;
   palette: ChartPalette; switchMarket: (asset: string) => void;
 }) {
   const group = market(asset);
-  const [assets, setAssets] = useState(starters[group]);
+  const key='trad.portfolio.'+group;
+  const [assets, setAssets] = useState<string[]>(()=>{
+    try{
+      const items=JSON.parse(localStorage.getItem(key)??'null');
+      if(Array.isArray(items)&&items.length>=2&&items.length<=8&&new Set(items).size===items.length&&
+        items.every(k=>typeof k==='string'&&catalog.assets[k]&&market(k)===group))return items;
+    }catch{/* Use default basket */}
+    return starters[group];
+  });
   const [report, setReport] = useState<PortfolioReport | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -61,7 +95,11 @@ export function Portfolio({ catalog, asset, program, settings, tf, count, dates,
     const controller = new AbortController();
     request<PortfolioReport>('portfolio', { ...settings, ...dates, online: true, timeframe: tf, count, asset, program, csv: null, assets },
       controller.signal)
-      .then(r => { if (!controller.signal.aborted) setReport(r) })
+      .then(r => {
+        if (controller.signal.aborted) return;
+        setReport(r);
+        try{localStorage.setItem(key,JSON.stringify(assets))}catch{/* Use session only */}
+      })
       .catch(err => { if (!controller.signal.aborted) setError(String(err)) });
     return () => controller.abort();
   }, [assets, asset, settings, tf, count, dates, program]);
@@ -79,6 +117,7 @@ export function Portfolio({ catalog, asset, program, settings, tf, count, dates,
           <span className="text-secondary">等權重 · {assets.length} 檔 · {frames[tf]}</span>
         </div>
         <div className="row ml-auto">
+          <button className="control" onClick={()=>setAssets(starters[group])}>還原預設組合</button>
           <MarketPicker assets={catalog.assets} asset={assets.at(-1) ?? asset} choose={add}
             label={assets.length === 8 ? '已滿 8 檔' : '加入標的'} disabled={assets.length === 8}/>
         </div>
@@ -145,6 +184,7 @@ export function Portfolio({ catalog, asset, program, settings, tf, count, dates,
           </table></div>
         </section>
       </div>
+      <Correlations report={report}/>
     </>}
   </div>;
 }

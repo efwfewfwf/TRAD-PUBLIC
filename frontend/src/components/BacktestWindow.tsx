@@ -13,8 +13,8 @@ function shiftWindow(dates: Dates, step: number): Dates {
   return { start_date: shift(first), end_date: shift(last) };
 }
 
-export function BacktestWindow({ asset, csv, tf, count, dates, years, apply }:
-  WindowSettings & { asset: string; csv: boolean; years: number;
+export function BacktestWindow({ asset, csv, tf, count, dates, years, apply, research }:
+  WindowSettings & { asset: string; csv: boolean; years: number; research?:boolean;
     apply: (window: WindowSettings, years: number) => void }) {
   const [amount, setAmount] = useState(count?.toString() ?? '');
   const [start, setStart] = useState(dates?.start_date ?? '');
@@ -68,7 +68,7 @@ export function BacktestWindow({ asset, csv, tf, count, dates, years, apply }:
         value={end} onChange={e => { setEnd(e.target.value); setAmount(''); }}/>
     </div>
     <div className="row">
-      <button className="control primary" type="submit"><Play size={13}/>執行回測</button>
+      <button className="control primary" type="submit"><Play size={13}/>{research?"套用區間":"執行回測"}</button>
       {dates && !dirty && <>
         <button type="button" className="control" title="往前移動相同天數"
           onClick={() => apply({tf, count: null, dates: shiftWindow(dates, -1)}, years)}>

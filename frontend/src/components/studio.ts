@@ -13,7 +13,7 @@ export interface Spec {
   params: { name: string; default: number; min_value: number; max_value: number; step: number }[];
 }
 export interface Catalog {
-  assets: Record<string,string>; specs: Record<string,Spec>; programs: Program[]; new_titles:string[];
+  assets: Record<string,string>; specs: Record<string,Spec>; programs: Program[]; new_titles:string[]; snapshot_assets:string[];
 }
 export const markets = ['加密貨幣','永續合約','台股','美股'];
 export const market = (asset: string) => asset.startsWith('PERP:')?'永續合約':

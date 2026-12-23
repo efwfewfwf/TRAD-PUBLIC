@@ -54,3 +54,14 @@ def test_portfolio_endpoint() -> None:
 )
 def test_portfolio_rejects(body: dict[str, object]) -> None:
     assert TestClient(app).post("/api/portfolio", json=body).status_code == 422
+
+
+def test_matrix_ignores_flat_returns_and_uses_common_dates() -> None:
+    curve = [(i * DAY, v) for i, v in enumerate([1., 1.1, 1.2, 1., 1.3, 1.5])]
+    other = [(t, v * 2) for t, v in curve]
+    flat = [(t, 1.) for t, _ in curve if t != DAY]
+    data = {"A": curve, "B": other, "C": flat}
+    matrix = combine(data, data, ann=365)["strategy_matrix"]
+    assert matrix["observations"] == 4
+    assert matrix["cells"][1][0] == pytest.approx(1.)
+    assert matrix["cells"][2] == [None, None, None]

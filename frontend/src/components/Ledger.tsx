@@ -1,3 +1,4 @@
+import { csv } from './download';
 import { useState } from 'react';
 import { CheckCircle2, ChevronLeft, ChevronRight, Info, TriangleAlert } from 'lucide-react';
 import { number, tone, type Report } from './studio';
@@ -65,6 +66,11 @@ export function Ledger({ report }: { report: Report }) {
     <section className="block-panel">
       <div className="row justify-between mb-3">
         <h3>總帳分錄 <span className="text-secondary font-normal">{entries.length} 筆</span></h3>
+        <button className="control ml-auto" disabled={!entries.length} onClick={()=>csv('ledger',[
+          ['標的','幣別','分錄號','UTC','事件','科目編號','科目','借方','貸方'],
+          ...entries.flatMap(e=>e.postings.map(p=>[report.symbol,currency,e.entry_id,new Date(e.ts_booked).toISOString(),
+            events[e.event_type]??e.event_type,p.account,accounts[p.account]??p.account,p.debit,p.credit])),
+        ])}>匯出全部分錄 CSV</button>
         {pages > 1 && <div className="row">
           <button className="control" aria-label="上一頁分錄" disabled={!current}
             onClick={()=>setPage(current-1)}><ChevronLeft size={16}/></button>

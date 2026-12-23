@@ -1,3 +1,4 @@
+import { download } from './download';
 import { useState } from 'react';
 import { CodeXml, FileSpreadsheet, Plus, Trash2, Play } from 'lucide-react';
 import { request, symbol, type Catalog, type Group, type Program, type Rule, type Study } from './studio';
@@ -127,6 +128,28 @@ export function Composer({catalog,index,draft,change,choose,apply,asset,csv,uplo
     <section className="block-panel">
       <div className="row justify-between"><h3>策略庫（{catalog.programs.length} 套）</h3>
       <button className="control" onClick={()=>{create(false);setWarning('')}}>＋ 新增策略</button></div>
+      <div className="row my-2">
+        <button type="button" className="control" onClick={async()=>{
+          try {
+            const program=await request<Program>('strategy',draft);
+            download('TRAD-strategy.json',JSON.stringify(program,null,2),'application/json');
+            setWarning('');
+          } catch(e){setWarning(String(e))}
+        }}>匯出策略 JSON</button>
+        <label className="control cursor-pointer relative has-[:focus-visible]:outline">匯入策略 JSON
+          <input type="file" className="sr-only" accept=".json,application/json" onChange={async e=>{
+            const file=e.target.files?.[0];e.target.value='';
+            if(!file)return;
+            try {
+              if(file.size>100000)throw Error('策略檔上限 100 KB。');
+              const program=await request<Program>('strategy',JSON.parse(await file.text()));
+              let title=program.title.trim(),n=1;
+              while(catalog.programs.some(p=>p.title===title))title=program.title.slice(0,38)+' 匯入 '+n++;
+              create(false);change({...program,title});setWarning('');
+            } catch(err){setWarning('匯入失敗，請確認策略 JSON 格式。 '+String(err))}
+          }}/>
+        </label>
+      </div>
       {catalog.programs.map((p,i)=><button className="preset" key={p.title} aria-pressed={i===index} onClick={()=>{choose(i);setWarning('')}}>
         <span className="row font-semibold">{i>=builtins?"我的 · ":""}{p.title}
           {i<builtins && catalog.new_titles.includes(p.title) && <span className="new-tag">NEW</span>}

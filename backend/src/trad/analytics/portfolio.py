@@ -54,6 +54,20 @@ def _mean_corr(cols: list[dict[int, float]], times: list[int]) -> float:
     return float(corr[~np.eye(len(m), dtype=bool)].mean())
 
 
+def _matrix(cols: list[dict[int, float]], times: list[int]) -> dict[str, Any]:
+    shared = [t for t in times if all(t in c for c in cols)]
+    cells: list[list[float | None]] = [[None for _ in cols] for _ in cols]
+    if len(shared) >= 3:
+        samples = np.array([[c[t] for t in shared] for c in cols])
+        varying = np.flatnonzero(samples.std(axis=1) > 1e-12)
+        if len(varying):
+            corr = np.atleast_2d(np.corrcoef(samples[varying]))
+            for i, a in enumerate(varying):
+                for j, b in enumerate(varying):
+                    cells[int(a)][int(b)] = float(corr[i, j])
+    return {"observations": len(shared), "cells": cells}
+
+
 def combine(strategy: Mapping[str, Curve], benchmark: Mapping[str, Curve], ann: float) -> dict[str, Any]:
     names = list(strategy)
     strat = [_returns(strategy[n]) for n in names]
@@ -77,6 +91,8 @@ def combine(strategy: Mapping[str, Curve], benchmark: Mapping[str, Curve], ann: 
         "benchmark": np.cumprod(1 + h).tolist(),
         "strategy_stats": _stats(p, ann),
         "benchmark_stats": _stats(h, ann),
+        "strategy_matrix": _matrix(strat, times),
+        "benchmark_matrix": _matrix(hold, times),
         "corr": _mean_corr(strat, times),
         "benchmark_corr": _mean_corr(hold, times),
         "years": [

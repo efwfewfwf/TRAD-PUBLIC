@@ -1,9 +1,10 @@
+import { csv } from './download';
 import { useState } from 'react';
 import { ListOrdered, X } from 'lucide-react';
 import { number, pct, tone, currency, market, defaults, type Report, type Settings } from './studio';
 
-export function Parameters({asset,settings,apply,close}:{
-  asset:string;settings:Settings;apply:(value:Settings)=>void;close:()=>void;
+export function Parameters({asset,settings,apply,close,paper=false}:{
+  asset:string;settings:Settings;apply:(value:Settings)=>void;close:()=>void;paper?:boolean;
 }) {
   const [draft,setDraft]=useState(settings);
   const fields=[
@@ -17,7 +18,7 @@ export function Parameters({asset,settings,apply,close}:{
     ['slip_bps','基本滑點（bps）',5,100,1],
   ] as const;
   return <form className="block-panel settings" onSubmit={e=>{ e.preventDefault();apply(draft); }}>
-    <div className="row justify-between mb-3"><h3>回測參數</h3>
+    <div className="row justify-between mb-3"><h3>{paper?'模擬參數':'回測參數'}</h3>
       <button type="button" aria-label="關閉設定" onClick={close}><X size={18}/></button></div>
     {market(asset)==='永續合約' && <label className="row mb-3">逐倉槓桿上限
       <select aria-label="回測參數槓桿上限" value={draft.leverage} onChange={e=>setDraft({...draft,leverage:+e.target.value})}>
@@ -42,7 +43,7 @@ export function Parameters({asset,settings,apply,close}:{
     <div className="row justify-between mt-3"><p>1 bps = 0.01%。{market(asset)==='台股'?'零股，手續費 0.1425% 打六折，最低 20 元。賣出稅依股票或 ETF 計算。':
       market(asset)==='美股'?'整股，每股 0.005 美元，最低 1 美元，另計賣出費用。':'手續費最低 10 bps，滑點另計成交量衝擊。'}</p>
       <div className="row"><button type="button" className="control" onClick={()=>setDraft(defaults)}>恢復預設</button>
-        <button className="control primary">套用並回測</button></div></div>
+        <button className="control primary">{paper?'套用參數':'套用並回測'}</button></div></div>
   </form>;
 }
 
@@ -82,7 +83,14 @@ const day=(ts:number)=>new Date(ts).toISOString().slice(0,16).replace('T',' ');
 const reasons:Record<string,string>={SIGNAL_EXIT:'訊號出場',STOP_LOSS:'停損',TAKE_PROFIT:'停利',KILL_SWITCH:'熔斷',LIQUIDATION:'強制平倉'};
 export function Trades({r,focus}:{r:Report;focus:(entry:number)=>void}){
   return <section className="block-panel min-w-0">
-    <h3><ListOrdered size={16}/>逐筆交易明細（{r.trades.length}）</h3>
+    <div className="row justify-between">
+      <h3><ListOrdered size={16}/>逐筆交易明細（{r.trades.length}）</h3>
+      <button className="control" disabled={!r.trades.length} onClick={()=>csv('trades',[
+        ['標的','幣別','編號','進場 UTC','出場 UTC','進場價','出場價','數量','槓桿','保證金','淨損益','成本','資金費','持有根數','出場原因'],
+        ...r.trades.map(t=>[r.symbol,r.currency,t.id,new Date(t.entry).toISOString(),new Date(t.exit).toISOString(),t.buy,t.sell,
+          t.qty,t.leverage,t.margin,t.net,t.cost,t.funding,t.held,reasons[t.reason]??t.reason]),
+      ])}>匯出交易 CSV</button>
+    </div>
     {r.trades.length===0?<p className="py-4">此區間沒有已平倉交易。</p>:
     <div className="overflow-auto max-h-80 mt-3">
       <table className="w-full whitespace-nowrap text-xs tabular">

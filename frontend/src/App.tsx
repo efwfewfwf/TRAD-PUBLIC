@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { BookOpen, Briefcase, CandlestickChart, Monitor, Moon, Palette, Play, Settings2, SlidersHorizontal, Sun } from 'lucide-react';
+import { Activity, FlaskConical, BookOpen, Briefcase, CandlestickChart, Monitor, Moon, Palette, Play, Settings2, SlidersHorizontal, Sun } from 'lucide-react';
 import { useThemeSettings } from './theme/chartTheme';
 import { KittenDance } from './components/KittenDance';
 import { SpotChart, dateOf, initialView } from './components/SpotChart';
@@ -10,6 +10,8 @@ import { Parameters, Summary, Trades } from './components/Review';
 import { MarketPicker, Price, useQuote } from './components/MarketPicker';
 import { Ledger } from './components/Ledger';
 import { Composer } from './components/Composer';
+import { Research, type Tool } from './components/Research';
+import { PaperTrading } from './components/PaperTrading';
 import { Portfolio } from './components/Portfolio';
 
 const libraryKey='quant-replay.programs.v2';
@@ -31,9 +33,15 @@ function Workspace({catalog:base}:{catalog:Catalog}){
   const contract = 'PERP:'+symbol(asset);
   const perp = asset.startsWith('PERP:');
   const [panel,setPanel]=useState(false);
-  const [page,setPage]=useState<'chart'|'editor'|'ledger'|'portfolio'>('chart');
+  const [page,setPage]=useState<'chart'|'editor'|'ledger'|'portfolio'|'paper'|'research'>(()=>
+    location.hash==='#research'?'research':location.hash==='#paper'?'paper':'chart');
+  const [tool,setTool]=useState<Tool>('radar');
   const editing=page==='editor';
   const portfolio=page==='portfolio';
+  const paper=page==='paper';
+  const research=page==='research';
+  const radar=research&&tool==='radar';
+  const standalone=portfolio||paper||research;
   const [draft,setDraft]=useState(program);
   const [choice,setChoice]=useState(0);
   const [draftCsv,setDraftCsv]=useState<string|null>(null);
@@ -47,7 +55,7 @@ function Workspace({catalog:base}:{catalog:Catalog}){
   const last=bars?.at(-1);
   const prev=bars?.at(-2);
 
-  const quote=useQuote(asset,tf,!csv&&!cursor&&!editing&&!portfolio);
+  const quote=useQuote(asset,tf,!csv&&!cursor&&!editing&&!standalone);
   const current=quote.data?.bar;
   const live=!dates&&current&&!current.is_final&&last&&current.ts_event>last.ts_event&&!report?.offline?current:undefined;
   const shown=live??last;
@@ -61,7 +69,7 @@ function Workspace({catalog:base}:{catalog:Catalog}){
     return ()=>clearTimeout(timer);
   },[dates,closed,last?.ts_event,cursor,editing,report?.offline]);
   useEffect(()=>{
-    if(portfolio)return;
+    if(standalone)return;
     const controller=new AbortController();
     const id=setTimeout(()=>{
       request<Report>('backtest',{...session.settings,...session.dates,online:true,timeframe:session.tf,count:session.count,asset:session.asset,program:session.program,csv:session.csv},controller.signal)
@@ -69,7 +77,7 @@ function Workspace({catalog:base}:{catalog:Catalog}){
       .catch(err=>{if(!controller.signal.aborted)setError(String(err))});
     },0);
     return ()=>{clearTimeout(id);controller.abort()};
-  },[session,revision,portfolio]);
+  },[session,revision,standalone]);
   useEffect(()=>{
     if(!playing||!report) return;
     if(cursor>=report.bars.length){setPlaying(false);return}
@@ -82,14 +90,16 @@ function Workspace({catalog:base}:{catalog:Catalog}){
     if(patch.program) setView(v=>({...v,ma:true,pane:v.pane?.includes('.')?null:v.pane}));
     setSession({...session,...patch});
   }
-  function changeAsset(next:string){
+  function changeAsset(next:string,chartTf?:string){
     const nextMarket=market(next);
     const patch={
       asset:next,csv:null,tf:tf==='4h'&&!cryptoAsset(next)?'1h':tf,
       settings:{...settings,leverage:nextMarket==='永續合約'?settings.leverage:1,
         capital:market(asset)===nextMarket?settings.capital:nextMarket==='台股'?1000000:100000}
     };
-    if(editing){
+    if(chartTf){
+      run({...patch,tf:chartTf,count:96,dates:null});setPage('chart');
+    }else if(editing){
       setSession({...session,...patch});setReport(null);setError('');
     } else run(patch);
     setDraftCsv(null);
@@ -125,16 +135,16 @@ function Workspace({catalog:base}:{catalog:Catalog}){
       <div className="row justify-between head-main">
         <div className="row head-market">
           <h1 className="flex items-center gap-2 text-base font-bold"><CandlestickChart size={22}/>TRAD PUBLIC
-            <span className="text-muted font-normal text-xs">v2.4</span></h1>
-          {!portfolio && <MarketPicker asset={asset} assets={catalog.assets} choose={changeAsset}/>}
-          {!editing && !portfolio && (perp ? <label className="row leverage">逐倉槓桿上限
+            <span className="text-muted font-normal text-xs">v2.5.0</span></h1>
+          {!portfolio&&!paper && <MarketPicker asset={asset} assets={catalog.assets} choose={changeAsset}/>}
+          {!editing && !portfolio && !paper && !radar && (perp ? <label className="row leverage">逐倉槓桿上限
             <select aria-label="逐倉槓桿上限" value={settings.leverage}
               onChange={e=>run({settings:{...settings,leverage:Number(e.target.value)}})}>
               {Array.from({length:20},(_,i)=><option key={i} value={i+1}>{i+1}×</option>)}
             </select>
           </label> : !csv&&market(asset)==='加密貨幣'&&catalog.assets[contract]&&
             <button className="control" onClick={()=>changeAsset(contract)}>切換永續槓桿</button>)}
-          {!csv&&!cursor&&!editing&&!portfolio&&<Price quote={quote} asset={asset} precision={report?.precision}/>}
+          {!csv&&!cursor&&!editing&&!standalone&&<Price quote={quote} asset={asset} precision={report?.precision}/>}
         </div>
         <div className="row head-tools">
           <button className="control" onClick={()=>setUpDownMode(upDownMode==='intl'?'tw':upDownMode==='tw'?'cb':'intl')}>
@@ -145,20 +155,20 @@ function Workspace({catalog:base}:{catalog:Catalog}){
           </button>
         </div>
       </div>
-      {!editing && <div className="row mt-2 head-strategy">
+      {!editing && !paper && <div className="row mt-2 head-strategy">
         <select className="strategy-picker font-semibold" aria-label="回測策略" value={index}
           onChange={e=>{const i=Number(e.target.value);run({index:i,program:catalog.programs[i]})}}>
           {catalog.programs.map((p,i)=><option key={i} value={i}>【只做多】 {p.title}{i===index && edited?'（已調整）':''}{i!==index && i<base.programs.length && base.new_titles.includes(p.title)?'　NEW':''}</option>)}
         </select>
         {index<base.programs.length && base.new_titles.includes(program.title) && <span className="new-tag">NEW</span>}
         <button className="control" onClick={()=>create(false)}>＋ 新增策略</button>
-        <button className="control" aria-expanded={panel} onClick={()=>setPanel(!panel)}><Settings2 size={15}/>回測參數</button>
-        {!portfolio&&<span className="ml-auto text-secondary" data-testid="actual-range">
+        {!radar&&<button className="control" aria-expanded={panel} onClick={()=>setPanel(!panel)}><Settings2 size={15}/>回測參數</button>}
+        {!standalone&&<span className="ml-auto text-secondary" data-testid="actual-range">
           {csv?'CSV 匯入':report?.offline?'離線快照':cryptoAsset(asset)?'Binance '+(perp?'永續':'現貨'):report?.source||'Yahoo Finance'}
           {report && !cursor && <> · {dateOf(report.bars[0],tf)} 至 {dateOf(report.bars.at(-1)!,tf)} UTC · {frames[tf]} <b className={count&&report.bars.length<count?'text-warn':''}>{report.bars.length} 根{count&&report.bars.length<count?'（不足 '+count+' 根）':''}</b></>}
         </span>}
       </div>}
-      {!editing && <BacktestWindow key={[tf,count,dates?.start_date,dates?.end_date,settings.years].join('/')}
+      {!editing && !paper && !radar && <BacktestWindow research={research} key={[tf,count,dates?.start_date,dates?.end_date,settings.years].join('/')}
         asset={asset} csv={!!csv} tf={tf} count={count} dates={dates} years={settings.years}
         apply={(range,years)=>run({...range,settings:{...settings,years}})}/>}
     </header>
@@ -172,6 +182,12 @@ function Workspace({catalog:base}:{catalog:Catalog}){
         <button className="nav-item" aria-pressed={portfolio} onClick={()=>{
           setPlaying(false);setCursor(0);setPanel(false);setFocus(null);setPage('portfolio');
         }}><Briefcase size={19}/>投資組合</button>
+        <button className="nav-item" aria-pressed={paper} onClick={()=>{
+          setPlaying(false);setCursor(0);setPanel(false);setFocus(null);setPage('paper');
+        }}><Activity size={19}/>模擬交易</button>
+        <button className="nav-item" aria-pressed={research} onClick={()=>{
+          setPlaying(false);setCursor(0);setPanel(false);setFocus(null);setPage('research');
+        }}><FlaskConical size={19}/>量化研究</button>
         <KittenDance/>
       </nav>
       <main className="min-w-0 space-y-3">
@@ -181,7 +197,10 @@ function Workspace({catalog:base}:{catalog:Catalog}){
           apply={async()=>{
             const picked=choice<0||choice>=base.programs.length?await save():{index:choice,program:draft};
             run({...picked,csv:draftCsv,...(draftCsv?{tf:'1d'}:{})});
-          }}/> : portfolio ? <>
+          }}/> : paper ? <PaperTrading catalog={catalog} initial={session} palette={palette}/> : research ? <>
+          {panel && <Parameters asset={asset} settings={settings} apply={value=>run({settings:value})} close={()=>setPanel(false)}/>}
+          <Research session={session} tool={tool} change={next=>{setTool(next);setPanel(false)}} open={changeAsset}/>
+        </> : portfolio ? <>
           {panel && <Parameters asset={asset} settings={settings} apply={value=>run({settings:value})} close={()=>setPanel(false)}/>}
           <Portfolio key={market(asset)} catalog={catalog} asset={asset} program={program} settings={settings} tf={tf} count={count} dates={dates} palette={palette} switchMarket={changeAsset}/>
         </> : <>

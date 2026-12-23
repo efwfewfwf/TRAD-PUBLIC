@@ -3,7 +3,7 @@
 import dataclasses
 import math
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, Decimal
 from typing import Literal
@@ -168,6 +168,7 @@ class BacktestResult:
     limit_entries_unfilled: int = 0
     # how many times the drawdown kill switch flattened the account
     kill_switch_trips: int = 0
+    pending_order: Order | None = None
 
 
 FUNDING_WINDOW_MS = 8 * 3_600_000
@@ -1310,7 +1311,7 @@ class _BacktestRunner:
         )
 
     def _generate_bar_close_signals(self, bar: Bar, bar_idx: int, tb: TrialBalanceReport) -> None:
-        if bar_idx < self.active_start_idx or bar_idx == len(self.window_bars) - 1:
+        if bar_idx < self.active_start_idx:
             return
 
         # 1. Manual Replay Intervention
@@ -1491,7 +1492,7 @@ class _BacktestRunner:
                 limit_price=limit_px,
             )
 
-    def run(self) -> BacktestResult:
+    def run(self, paper_active: Callable[[int, int], bool] | None = None) -> BacktestResult:
         for i, bar in enumerate(self.window_bars):
             prev_close = self.window_bars[i - 1].close if i > 0 else None
             self._apply_corporate_actions(bar)
@@ -1503,12 +1504,23 @@ class _BacktestRunner:
                 else "NONE"
             )
             self._book_pre_open_funding(bar)
-            self._execute_open_pending(bar, i, lock_state)
-            self._check_intrabar_exits(bar, i, lock_state)
+            enabled = paper_active is None or paper_active(bar.ts_event, bar.ts_init)
+            # A pause between sessions can cancel a pending order even without intervening candles.
+            if paper_active and self.pending and not paper_active(
+                self.pending.order.ts_submitted, bar.ts_event
+            ):
+                self.pending = None
+            if enabled:
+                self._execute_open_pending(bar, i, lock_state)
+                self._check_intrabar_exits(bar, i, lock_state)
+            else:
+                self.pending = None
             self._update_excursions_and_funding(bar, i)
             self._accrue_cash_interest(i)
             tb = self._record_bar_close(bar, i)
-            self._generate_bar_close_signals(bar, i, tb)
+            # Paper sessions expose the last decision before a future open is available.
+            if enabled and (paper_active is not None or i < len(self.window_bars) - 1):
+                self._generate_bar_close_signals(bar, i, tb)
 
         final_tb = self.ledger.verify_trial_balance({self.inst.symbol: self.window_bars[-1].close})
         return BacktestResult(
@@ -1545,6 +1557,7 @@ class _BacktestRunner:
             limit_entries_placed=self.limit_placed,
             limit_entries_unfilled=self.limit_unfilled,
             kill_switch_trips=self.kill_switch_trips,
+            pending_order=self.pending.order if paper_active and self.pending else None,
         )
 
 
@@ -1583,6 +1596,7 @@ def run_backtest(
     run_id: str | None = None,
     intrabar_bars: Mapping[int, Sequence[Bar]] | None = None,
     fill_delay_bars: int = 0,
+    paper_active: Callable[[int, int], bool] | None = None,
 ) -> BacktestResult:
     """Execute a strict bitemporal event-driven backtest backed by CPA double-entry accounting."""
     if not bars:
@@ -1618,4 +1632,4 @@ def run_backtest(
         intrabar_bars=intrabar_bars,
         fill_delay_bars=fill_delay_bars,
     )
-    return runner.run()
+    return runner.run(paper_active)
