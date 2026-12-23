@@ -2,7 +2,7 @@
 
 import math
 from collections import defaultdict
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import date
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
@@ -32,7 +32,7 @@ from trad.strategy.dsl import (
     RuleGroup,
     StrategyConfig,
 )
-from trad.strategy.program import PROGRAMS, SPECS, Formula, Program
+from trad.strategy.program import NEW_PROGRAMS, PROGRAMS, SPECS, Formula, Program
 
 SERIES = {
     "sma20": "simple.value",
@@ -174,7 +174,12 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost
 
 @app.get("/api/catalog")
 def catalog() -> dict[str, Any]:
-    return {"assets": ASSETS, "programs": PROGRAMS, "specs": SPECS}
+    return {
+        "assets": ASSETS,
+        "programs": PROGRAMS,
+        "new_titles": [program.title for program in NEW_PROGRAMS],
+        "specs": SPECS,
+    }
 
 
 @app.get("/api/markets")
@@ -418,6 +423,22 @@ def execute(settings: Settings) -> dict[str, Any]:
 
     return {
         "trades": trades,
+        "trial_balance": {
+            key: value if isinstance(value, bool) else format(value, "f")
+            for key, value in asdict(result.trial_balance).items()
+        },
+        "journal_entries": [
+            {
+                "entry_id": entry.entry_id,
+                "ts_booked": entry.ts_booked,
+                "event_type": entry.event_type,
+                "postings": [
+                    {"account": p.account.value, "debit": f"{p.debit:f}", "credit": f"{p.credit:f}"}
+                    for p in entry.postings
+                ],
+            }
+            for entry in result.journal_entries
+        ],
         "offline": offline,
         "source": source,
         "perp": perp,

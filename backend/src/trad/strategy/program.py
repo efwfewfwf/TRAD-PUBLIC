@@ -185,3 +185,46 @@ PROGRAMS = [
         [below("fast.value", "slow.value")],
     ),
 ]
+
+NEW_PROGRAMS = [
+    preset(
+        "多頭排列帶量突破",
+        "收盤高於 50 期均線，50、150、200 期均線由高至低排列，長線上揚。"
+        "突破前 20 根高點且量大於 50 期均量的 1.5 倍才進場，跌破 50 期均線出場。",
+        [
+            study("fast", "SMA", period=50),
+            study("trend", "SMA", period=150),
+            study("slow", "SMA", period=200),
+            study("dc", "DONCHIAN", period=20),
+            Study(alias="volumeGate", name="FORMULA", code="1.5 * sma(volume, 50)"),
+        ],
+        [
+            above("close", "fast.value"),
+            above("fast.value", "trend.value"),
+            above("trend.value", "slow.value"),
+            above("slow.value", "slow.value", 20),
+            above("close", "dc.breakout_high"),
+            above("volume", "volumeGate.value"),
+        ],
+        [below("close", "fast.value")],
+    ),
+    preset(
+        "短線回升 · RSI 2",
+        "收盤在 200 期均線之上且 RSI 2 低於 10 時進場，收盤回到 5 期均線之上出場。",
+        [study("trend", "SMA", period=200), study("fast", "SMA", period=5), study("rsi2", "RSI", period=2)],
+        [above("close", "trend.value"), below("rsi2.value", 10)],
+        [above("close", "fast.value")],
+    ),
+    preset(
+        "布林下軌回歸",
+        "收盤低於 20 期布林下軌、ADX 低於 26 且 RSI 低於 38 時進場，收盤回到中軌或以上出場。",
+        [
+            study("band", "BOLLINGER", period=20, num_std=1.8),
+            study("strength", "ADX", period=14),
+            study("rsi", "RSI", period=14),
+        ],
+        [below("close", "band.lower"), below("strength.value", 26), below("rsi.value", 38)],
+        [Rule(left="close", op="GTE", right="band.mid")],
+    ),
+]
+PROGRAMS.extend(NEW_PROGRAMS)

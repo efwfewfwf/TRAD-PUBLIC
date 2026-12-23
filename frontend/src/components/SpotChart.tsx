@@ -122,7 +122,7 @@ export function SpotChart({ fitRange, live,tf,bars, palette, custom, view, setVi
       }));
     }
     for (const { key, color, pane } of visibleLines(view, palette, custom)) {
-      const line = chart.addSeries(LineSeries, { ...quiet, color, lineWidth: pane === 0 && key.includes('.') ? 2 : 1 }, pane);
+      const line = chart.addSeries(LineSeries, { ...quiet, color, lineWidth: 1 }, pane);
       line.setData(bars.map(b => {
         const value = b[key] as number | null;
         return value === null ? { time: b.time } : { time: b.time, value };
@@ -172,7 +172,7 @@ export function SpotChart({ fitRange, live,tf,bars, palette, custom, view, setVi
 
   return (
     <section className="flex flex-1 min-w-0 flex-col bg-surface chart-shell" aria-label={symbol+' '+frames[tf]+' K 線圖'}>
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs border-b border-subtle">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-2 text-xs chart-tools">
         <div className="flex gap-1 items-center flex-wrap" role="group" aria-label="主圖指標">
           <strong className="mr-2">{frames[tf]}</strong>
           <span className="text-secondary mr-1">主圖</span>
@@ -206,7 +206,7 @@ export function SpotChart({ fitRange, live,tf,bars, palette, custom, view, setVi
           </button>
         </div>
       </div>
-      <div className="flex items-center gap-x-3 whitespace-nowrap overflow-x-auto [scrollbar-width:none] text-secondary tabular px-4 py-2 text-xs">
+      <div className="flex items-center gap-x-3 whitespace-nowrap overflow-x-auto [scrollbar-width:none] text-secondary tabular px-2 py-2 text-xs">
         <strong className="text-primary">{dateOf(last,tf)}{tf!=='1d'?' UTC':''}{last===live?' · 未收盤':''}</strong>
         <span>開 {price.format(last.open)}</span><span>高 {price.format(last.high)}</span>
         <span>低 {price.format(last.low)}</span>

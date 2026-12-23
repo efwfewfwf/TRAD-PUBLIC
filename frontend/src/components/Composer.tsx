@@ -128,7 +128,10 @@ export function Composer({catalog,index,draft,change,choose,apply,asset,csv,uplo
       <div className="row justify-between"><h3>策略庫（{catalog.programs.length} 套）</h3>
       <button className="control" onClick={()=>{create(false);setWarning('')}}>＋ 新增策略</button></div>
       {catalog.programs.map((p,i)=><button className="preset" key={p.title} aria-pressed={i===index} onClick={()=>{choose(i);setWarning('')}}>
-        <span className="flex justify-between gap-1 font-semibold">{i>=builtins?"我的 · ":""}{p.title}<small className="whitespace-nowrap text-accent">僅做多</small></span>
+        <span className="row font-semibold">{i>=builtins?"我的 · ":""}{p.title}
+          {i<builtins && catalog.new_titles.includes(p.title) && <span className="new-tag">NEW</span>}
+          <small className="ml-auto whitespace-nowrap text-secondary">僅做多</small>
+        </span>
         <span className="block mt-2 text-secondary">{p.description}</span>
       </button>)}
     </section>
@@ -155,6 +158,11 @@ export function Composer({catalog,index,draft,change,choose,apply,asset,csv,uplo
         </div>
         {draft.studies.map((s,i)=><div key={s.alias} className="study row">
           <strong className="text-accent">{s.alias}</strong> {s.name}
+          {s.code && <>
+            {!personal && catalog.programs[index].studies.some(study=>study.code===s.code)
+              && catalog.new_titles.includes(draft.title) && <span className="new-tag">NEW</span>}
+            <code className="text-secondary break-all">{s.code}</code>
+          </>}
           {Object.entries(s.params).map(([key,value])=>{
             const spec=catalog.specs[s.name]?.params.find(p=>p.name===key);
             return <label key={key}>{key} <input required type="number" step={spec?.step??'any'} min={spec?.min_value} max={spec?.max_value}

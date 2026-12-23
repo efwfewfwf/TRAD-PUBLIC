@@ -13,7 +13,7 @@ export interface Spec {
   params: { name: string; default: number; min_value: number; max_value: number; step: number }[];
 }
 export interface Catalog {
-  assets: Record<string,string>; specs: Record<string,Spec>; programs: Program[];
+  assets: Record<string,string>; specs: Record<string,Spec>; programs: Program[]; new_titles:string[];
 }
 export const markets = ['加密貨幣','永續合約','台股','美股'];
 export const market = (asset: string) => asset.startsWith('PERP:')?'永續合約':
@@ -33,7 +33,15 @@ interface Trade {
   id: string; return_on_capital:number; entry: number; exit: number; buy: string; sell: string; qty: string; net: string;
   leverage:number; margin:string; funding:string; cost: string; mae: string; mfe: string; r: string; equity: string; reason: string; held: number; regime: string;
 }
+interface Posting { account:string; debit:string; credit:string }
+interface Entry { entry_id:string; event_type:string; ts_booked:number; postings:Posting[] }
+interface TrialBalance {
+  is_balanced:boolean; total_debits:string; total_credits:string; nav:string; cash_balance:string;
+  long_market_value:string; realized_pnl:string; unrealized_pnl:string; dividend_funding_income:string;
+  total_expenses:string; slippage_attribution:string;
+}
 export interface Report {
+  trial_balance:TrialBalance; journal_entries:Entry[];
   notices:string[]; warmup:number; leverage:number; liquidations:number; avg_exposure:number;
   offline:boolean;source:string;perp:boolean;bars: Candle[]; precision:number; trades: Trade[]; currency: string; symbol: string; ending_equity: string;
   gross: number; net: number; win: number; drawdown: number; long: number; short: number; edge: number;
